@@ -69,27 +69,35 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
         except (httpx.HTTPError, ValueError):
             results = []
 
-        resp = await client.get(
-            ARXIV_FEED_URL,
-            params={"search_query": f"all:{query}", "max_results": num_results},
-        )
-        resp.raise_for_status()
-        return _parse_arxiv(resp.text)[:num_results]
+        try:
+            resp = await client.get(
+                ARXIV_FEED_URL,
+                params={"search_query": f"all:{query}", "max_results": num_results},
+            )
+            resp.raise_for_status()
+            return _parse_arxiv(resp.text)[:num_results]
+        except (httpx.HTTPError, ValueError, ET.ParseError):
+            # arXiv 限流(429)、网络错误或返回非 Atom 内容时，兜底返回空结果，
+            # 由上层提示“未检索到相关结果”，不让异常冒泡到 TUI。
+            return []
 
 
 async def fetch_page(url: str) -> dict[str, Any]:
-    """抓取给定 URL 的正文，去除标签并截断。"""
-    async with httpx.AsyncClient(
-        timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True
-    ) as client:
-        resp = await client.get(url)
-        resp.raise_for_status()
-        charset = resp.encoding or "utf-8"
-        text = resp.content.decode(charset, errors="replace")
-        body = _clean(text)
-        return {
-            "url": str(resp.url),
-            "status": resp.status_code,
-            "length": len(body),
-            "content": body[:FETCH_MAX_CHARS],
-        }
+    """抓取给定 URL 的正文，去除标签并截断；失败时返回错误文本而不抛异常。"""
+    try:
+        async with httpx.AsyncClient(
+            timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+        ) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            charset = resp.encoding or "utf-8"
+            text = resp.content.decode(charset, errors="replace")
+            body = _clean(text)
+            return {
+                "url": str(resp.url),
+                "status": resp.status_code,
+                "length": len(body),
+                "content": body[:FETCH_MAX_CHARS],
+            }
+    except (httpx.HTTPError, ValueError) as exc:
+        return {"url": url, "status": 0, "length": 0, "content": f"抓取失败：{exc}"}
