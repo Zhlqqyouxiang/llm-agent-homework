@@ -1,0 +1,92 @@
+"""WebSearch 工具集：网页检索 + 网页正文抓取，注册为 ms-agent 风格插件。"""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from tools.base import Tool, ToolBase
+
+from . import engines
+
+
+class WebSearchTool(ToolBase):
+    """免 Key 网页检索与抓取工具，暴露 web_search 与 fetch_page 两个函数。"""
+
+    SERVER_NAME = "websearch"
+
+    async def connect(self) -> None:
+        """无需建立长连接，占位以满足 ToolBase 生命周期契约。"""
+
+    async def _get_tools_inner(self) -> Dict[str, Any]:
+        return {
+            self.SERVER_NAME: [
+                Tool(
+                    tool_name="web_search",
+                    server_name=self.SERVER_NAME,
+                    description=(
+                        "Search the web for a keyword or question. "
+                        "Returns title, URL and summary for each hit. "
+                        "Use it when the user needs up-to-date or external information."
+                    ),
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "Search keyword or question.",
+                            },
+                            "num_results": {
+                                "type": "integer",
+                                "description": "Number of results (default 5).",
+                                "default": 5,
+                            },
+                        },
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                ),
+                Tool(
+                    tool_name="fetch_page",
+                    server_name=self.SERVER_NAME,
+                    description=(
+                        "Fetch the readable main text of a given web page URL, "
+                        "stripped of HTML tags and truncated."
+                    ),
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "url": {
+                                "type": "string",
+                                "description": "The page URL to fetch.",
+                            },
+                        },
+                        "required": ["url"],
+                        "additionalProperties": False,
+                    },
+                ),
+            ]
+        }
+
+    async def call_tool(self, server_name: str, *, tool_name: str,
+                        tool_args: dict) -> str:
+        return await getattr(self, tool_name)(**(tool_args or {}))
+
+    async def web_search(self, query: str,
+                         num_results: Optional[int] = 5) -> str:
+        results: List[Dict[str, str]] = await engines.search_web(
+            query, num_results=int(num_results or 5))
+        if not results:
+            return "未检索到相关结果。"
+        lines = [f"检索关键词：{query}（共 {len(results)} 条）"]
+        for i, item in enumerate(results, 1):
+            lines.append(
+                f"{i}. {item['title']}\n   链接：{item['url']}\n   摘要：{item['summary']}"
+            )
+        return "\n".join(lines)
+
+    async def fetch_page(self, url: str) -> str:
+        page = await engines.fetch_page(url)
+        return (
+            f"URL：{page['url']}\n状态码：{page['status']}\n"
+            f"正文字符数：{page['length']}\n正文：\n{page['content']}"
+        )

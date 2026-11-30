@@ -1,0 +1,17 @@
+{
+  "plugin_id": "websearch",
+  "name": "WebSearch Plugin",
+  "version": "0.1.0",
+  "description": "免 Key 网页检索与正文抓取工具集，含 web_search 与 fetch_page 两个函数。",
+  "capabilities": ["tool"],
+  "components": {
+    "tools": [
+      "websearch.websearch_tool.WebSearchTool"
+    ]
+  },
+  "source": {
+    "type": "local",
+    "path": "."
+  },
+  "enabled": true
+}

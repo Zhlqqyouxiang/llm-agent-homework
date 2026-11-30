@@ -1,0 +1,95 @@
+"""免 Key 的网页检索与抓取后端。
+
+检索优先级：
+    1. DuckDuckGo HTML 端点（通用网页搜索，免 Key）；
+    2. 失败或被限流时降级到 arXiv REST Feed（学术论文检索，免 Key）。
+
+抓取后端：直接请求给定 URL，去除 HTML 标签后返回截断正文。
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import xml.etree.ElementTree as ET
+from typing import Any
+
+import httpx
+
+DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+ARXIV_FEED_URL = "http://export.arxiv.org/api/query"
+USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) WebSearchTool/0.1"
+FETCH_MAX_CHARS = 2000
+
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+
+
+def _clean(text: str) -> str:
+    return _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", text))).strip()
+
+
+def _parse_ddg(payload: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    blocks = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
+                        payload, re.S)
+    snippets = re.findall(r'class="result__snippet"[^>]*>(.*?)</a>', payload, re.S)
+    for i, (url, title) in enumerate(blocks):
+        snippet = _clean(snippets[i]) if i < len(snippets) else ""
+        results.append({"title": _clean(title), "url": url, "summary": snippet})
+    return results
+
+
+def _parse_arxiv(payload: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    root = ET.fromstring(payload)
+    for entry in root.findall("a:entry", ns):
+        title = _clean(entry.findtext("a:title", "", ns))
+        link = ""
+        for ln in entry.findall("a:link", ns):
+            if ln.get("rel") == "alternate":
+                link = ln.get("href", "")
+        summary = _clean(entry.findtext("a:summary", "", ns))
+        results.append({"title": title, "url": link, "summary": summary[:300]})
+    return results
+
+
+async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
+    """检索网页，返回标题 / 链接 / 摘要；DDG 不可用时降级 arXiv。"""
+    async with httpx.AsyncClient(
+        timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+    ) as client:
+        try:
+            resp = await client.get(DDG_HTML_URL, params={"q": query})
+            resp.raise_for_status()
+            results = _parse_ddg(resp.text)
+            if results:
+                return results[:num_results]
+        except (httpx.HTTPError, ValueError):
+            results = []
+
+        resp = await client.get(
+            ARXIV_FEED_URL,
+            params={"search_query": f"all:{query}", "max_results": num_results},
+        )
+        resp.raise_for_status()
+        return _parse_arxiv(resp.text)[:num_results]
+
+
+async def fetch_page(url: str) -> dict[str, Any]:
+    """抓取给定 URL 的正文，去除标签并截断。"""
+    async with httpx.AsyncClient(
+        timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+    ) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+        charset = resp.encoding or "utf-8"
+        text = resp.content.decode(charset, errors="replace")
+        body = _clean(text)
+        return {
+            "url": str(resp.url),
+            "status": resp.status_code,
+            "length": len(body),
+            "content": body[:FETCH_MAX_CHARS],
+        }
