@@ -25,7 +25,7 @@ llm-agent-homework/
 │   └── registry.py        # 插件注册表 + 按清单反射加载组件
 └── websearch/
     ├── plugin.json         # websearch 插件清单
-    ├── engines.py          # 免 Key 检索（DDG → arXiv 降级）与网页抓取
+    ├── engines.py          # 多源聚合检索（Bing/搜狗/360/DDG/arXiv）与网页抓取
     └── websearch_tool.py   # WebSearchTool(ToolBase)：web_search / fetch_page
 ```
 
@@ -36,7 +36,7 @@ llm-agent-homework/
 | 命令行聊天形式 | `main.py`：rich 终端 TUI，对话触发工具、展示轨迹表与回复面板 |
 | web-search（网页检索） | `websearch/engines.py` 的 `search_web` |
 | web-fetch（正文抓取） | `websearch/engines.py` 的 `fetch_page` |
-| 多 search backend 融合 | `search_web` 优先 DuckDuckGo HTML 端点，失败 / 无结果时降级 arXiv REST Feed |
+| 多 search backend 融合 | `search_web` 聚合 Bing、搜狗、360、DuckDuckGo、arXiv，按链接去重，单源失败自动跳过 |
 | 插件管理（参照 ms-agent） | `plugin.json` 清单 + `PluginRegistry` 反射加载工具类 + `ToolManager` 注册分发 |
 
 ## 环境准备
@@ -72,7 +72,7 @@ DEEPSEEK_MODEL=deepseek-chat
 python3 main.py
 ```
 
-- **直接输入问题**：Agent 判断是否需要联网，调用 websearch 工具后给出回复；
+- **直接输入问题**：Agent 先做一次确定性预检索并入上下文，再由模型决策是否补充调用 websearch 工具，结束后披露本轮检索 / 抓取调用次数；
 - **`/search <关键词>`**：不经模型，直接调用检索工具演示；
 - **`/quit`**（或 `/exit`）：退出。
 
@@ -109,7 +109,6 @@ pytest test_websearch.py -v
 
 ## 备注
 
-- 检索关键词建议用英文：arXiv 对中文匹配较差；
-- DuckDuckGo 在部分网络下不可用时会自动降级到 arXiv，属正常降级行为；
+- 检索依次聚合 Bing、搜狗、360、DuckDuckGo、arXiv，任一源不可用或无结果时自动跳过下一源；arXiv 仅覆盖学术论文；
 - 对外工具名为 `websearch_web_search`（`server_tool` 下划线拼接），
   function.name 仅允许 `[a-zA-Z0-9_-]`，不能含冒号。
