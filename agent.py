@@ -30,7 +30,9 @@ SYSTEM_PROMPT = (
     "强行带偏。\n"
     "5. 如果你对某个小众、抽象梗的通行含义没有把握，必须明确说明“不确定，"
     "可能有多种说法”，不得把推测写成确定定义，更不要把字面联想当作梗的本义。\n"
-    "6. 回答简洁有条理。"
+    "6. 工具返回后，优先基于已有检索/抓取结果综合作答；除非确实缺少关键事实，"
+    "不要再换词检索或抓取更多页面。\n"
+    "7. 回答简洁有条理。"
 )
 
 
@@ -82,12 +84,15 @@ class WebSearchAgent:
         trace: List[Dict[str, Any]] = []
         final_content = ""
         empty_searches = 0
+        tool_call_total = 0
+        max_tool_calls = 3
 
         for round_no in range(1, self.MAX_ROUNDS + 1):
             await emit("thinking", round=round_no)
 
-            # 连续两次检索为空后，本轮不再提供工具，强制模型用已有知识作答
-            tools = None if empty_searches >= 2 else self._tools_schema
+            # 连续检索为空或工具调用次数达上限后，不再提供工具，强制直接作答
+            tools = None if (empty_searches >= 2 or
+                             tool_call_total >= max_tool_calls) else self._tools_schema
             round_parts: List[str] = []
             message = await self.llm.astream(
                 messages,
@@ -108,6 +113,7 @@ class WebSearchAgent:
                 await emit("thought", round=round_no, text=content)
 
             for call in tool_calls:
+                tool_call_total += 1
                 fn = call["function"]
                 name = fn["name"]
                 try:
