@@ -89,17 +89,24 @@ class WebSearchAgent:
 
             # 连续两次检索为空后，本轮不再提供工具，强制模型用已有知识作答
             tools = None if empty_searches >= 2 else self._tools_schema
+            round_parts: List[str] = []
             message = await self.llm.astream(
                 messages,
                 tools=tools,
-                on_delta=lambda text: emit("answer_delta", text=text),
+                on_delta=lambda text: round_parts.append(text),
             )
             messages.append(message)
-
+            content = message.get("content") or ""
             tool_calls = message.get("tool_calls") or []
+
             if not tool_calls:
-                final_content = message.get("content") or ""
+                final_content = content
+                await emit("answer_delta", text=content)
                 break
+
+            # 工具轮里模型先说的过渡/判断文字，归类为决策旁白（思考过程）披露
+            if content.strip():
+                await emit("thought", round=round_no, text=content)
 
             for call in tool_calls:
                 fn = call["function"]
@@ -109,11 +116,13 @@ class WebSearchAgent:
                 except json.JSONDecodeError:
                     arguments = {}
 
-                await emit("tool_call", name=name, arguments=arguments)
+                await emit("tool_call", round=round_no, name=name,
+                           arguments=arguments)
                 result = await self.tool_manager.call_tool(name, arguments)
-                trace.append({"tool": name, "arguments": arguments,
-                              "result": result})
-                await emit("tool_result", name=name, result=result)
+                trace.append({"round": round_no, "tool": name,
+                              "arguments": arguments, "result": result})
+                await emit("tool_result", round=round_no, name=name,
+                           result=result)
 
                 if result.startswith("未检索到"):
                     empty_searches += 1

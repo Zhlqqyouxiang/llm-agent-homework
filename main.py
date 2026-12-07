@@ -40,29 +40,35 @@ def _print_trace(trace: list[dict]) -> None:
         return
     table = Table(title="▪ 工具调用轨迹", show_lines=True,
                   header_style="bold cyan")
+    table.add_column("轮次", style="blue")
     table.add_column("工具", style="cyan")
     table.add_column("参数", style="magenta")
     table.add_column("返回结果", style="green", overflow="fold")
     for step in trace:
-        table.add_row(step["tool"], str(step["arguments"]),
-                      step["result"][:500])
+        table.add_row(str(step.get("round", "-")), step["tool"],
+                      str(step["arguments"]), step["result"][:500])
     console.print(table)
 
 
 async def _on_event(kind: str, **payload) -> None:
-    """Agent 阶段事件 -> 终端实时渲染思考过程。"""
+    """Agent 阶段事件 -> 终端实时渲染思考过程与工具调用。"""
     if kind == "thinking":
         console.print(f"\n[bold blue]▸ 第 {payload['round']} 轮思考中…[/]")
+    elif kind == "thought":
+        console.print(
+            f"[dim italic]💭 模型思考：{payload['text']}[/]")
     elif kind == "tool_call":
         console.print(
-            f"[magenta]◆ 调用工具 [bold]{payload['name']}[/bold]  "
-            f"参数 {payload['arguments']}[/]")
+            f"[magenta]◆ 第 {payload['round']} 轮 · 调用工具 "
+            f"[bold]{payload['name']}[/bold]  参数 {payload['arguments']}[/]")
     elif kind == "tool_result":
         snippet = payload["result"].replace("\n", " ").strip()
         tail = "…" if len(snippet) > 120 else ""
-        console.print(f"[green]✔ 工具返回：{snippet[:120]}{tail}[/]")
+        console.print(
+            f"[green]✔ 第 {payload['round']} 轮 · 工具返回："
+            f"{snippet[:120]}{tail}[/]")
     elif kind == "answer_delta":
-        # 回复流式逐段打印，不再等整段生成完
+        # 最终回复逐段打印，不再等整段生成完
         console.print(payload["text"], end="")
     elif kind == "done":
         console.print()
