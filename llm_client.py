@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from typing import Any, Awaitable, Callable, Dict, List, Optional
@@ -95,7 +96,9 @@ class DeepSeekClient:
                     if delta.get("content"):
                         content_parts.append(delta["content"])
                         if on_delta is not None:
-                            await on_delta(delta["content"])
+                            ret = on_delta(delta["content"])
+                            if inspect.isawaitable(ret):
+                                await ret
 
                     for tc in (delta.get("tool_calls") or []):
                         idx = tc.get("index", 0)
