@@ -1,14 +1,20 @@
-"""Agent 组装：加载插件 -> 注册工具 -> 模型工具调用循环。"""
+"""Agent 组装：加载插件 -> 注册工具 -> 模型工具调用循环。
+
+``run`` 通过 ``on_event`` 回调对外推送各阶段事件，便于终端实时展示
+思考过程：thinking / tool_call / tool_result / answer_delta / done。
+"""
 
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from llm_client import DeepSeekClient, LLMError
 from plugins import PluginRegistry
 from tools import ToolManager
 import websearch
+
+OnEvent = Optional[Callable[..., Awaitable[None]]]
 
 
 class WebSearchAgent:
@@ -21,6 +27,7 @@ class WebSearchAgent:
         self.llm = llm
         self.tool_manager = tool_manager
         self.registry = registry
+        self._tools_schema: List[Dict[str, Any]] = []
 
     @classmethod
     def build(cls) -> "WebSearchAgent":
@@ -35,18 +42,34 @@ class WebSearchAgent:
         return cls(llm, tool_manager, registry)
 
     async def prepare(self) -> None:
-        """连接全部工具并建立索引。"""
+        """连接全部工具、建立索引并缓存工具 schema。"""
         await self.tool_manager.connect_all()
+        self._tools_schema = await self.tool_manager.openai_tools()
 
-    async def run(self, query: str) -> Dict[str, Any]:
-        """跑一轮对话，返回最终回复与工具调用轨迹。"""
+    async def run(self, query: str, on_event: OnEvent = None) -> Dict[str, Any]:
+        """跑一轮对话，返回最终回复与工具调用轨迹。
+
+        ``on_event`` 为异步回调，接收事件名与关键字段：
+        ``thinking`` / ``tool_call`` / ``tool_result`` /
+        ``answer_delta`` / ``done``。
+        """
+
+        async def emit(kind: str, **payload: Any) -> None:
+            if on_event is not None:
+                await on_event(kind, **payload)
+
         messages: List[Dict[str, Any]] = [{"role": "user", "content": query}]
         trace: List[Dict[str, Any]] = []
         final_content = ""
 
-        for _ in range(self.MAX_ROUNDS):
-            tools_schema = await self.tool_manager.openai_tools()
-            message = await self.llm.chat(messages, tools=tools_schema)
+        for round_no in range(1, self.MAX_ROUNDS + 1):
+            await emit("thinking", round=round_no)
+
+            message = await self.llm.astream(
+                messages,
+                tools=self._tools_schema,
+                on_delta=lambda text: emit("answer_delta", text=text),
+            )
             messages.append(message)
 
             tool_calls = message.get("tool_calls") or []
@@ -61,9 +84,13 @@ class WebSearchAgent:
                     arguments = json.loads(fn.get("arguments") or "{}")
                 except json.JSONDecodeError:
                     arguments = {}
+
+                await emit("tool_call", name=name, arguments=arguments)
                 result = await self.tool_manager.call_tool(name, arguments)
                 trace.append({"tool": name, "arguments": arguments,
                               "result": result})
+                await emit("tool_result", name=name, result=result)
+
                 messages.append({
                     "role": "tool",
                     "tool_call_id": call["id"],
@@ -73,4 +100,5 @@ class WebSearchAgent:
         else:
             final_content = "已达到最大工具调用轮数，仍未得到最终回复。"
 
+        await emit("done", reply=final_content, trace=trace)
         return {"reply": final_content, "trace": trace}

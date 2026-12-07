@@ -1,10 +1,10 @@
-"""实验四 TUI：终端交互对话，展示模型决策并调用 websearch 工具的全过程。
+"""实验四 TUI：像素风终端交互，实时展示思考过程与工具调用全过程。
 
 运行：
     python main.py
 
 命令：
-    直接输入问题 -> Agent 决定是否调用工具并回复；
+    直接输入问题 -> Agent 思考、决策是否调用工具并流式回复；
     /search <关键词> -> 不经模型，直接调用 websearch 工具演示；
     /quit -> 退出。
 """
@@ -24,18 +24,48 @@ from llm_client import LLMError
 
 console = Console()
 
+# 像素风机器人头像（块字符绘制）
+PIXEL_LOGO = r"""
+  ▄████████▄
+  █ ▄▄  ▄▄ █
+  █  ████  █
+  █ ▀▀▀▀▀▀ █
+  █  █  █  █
+  ▀████████▀
+"""
+
 
 def _print_trace(trace: list[dict]) -> None:
     if not trace:
         return
-    table = Table(title="工具调用轨迹", show_lines=True)
+    table = Table(title="▪ 工具调用轨迹", show_lines=True,
+                  header_style="bold cyan")
     table.add_column("工具", style="cyan")
     table.add_column("参数", style="magenta")
-    table.add_column("返回结果", style="green")
+    table.add_column("返回结果", style="green", overflow="fold")
     for step in trace:
         table.add_row(step["tool"], str(step["arguments"]),
                       step["result"][:500])
     console.print(table)
+
+
+async def _on_event(kind: str, **payload) -> None:
+    """Agent 阶段事件 -> 终端实时渲染思考过程。"""
+    if kind == "thinking":
+        console.print(f"\n[bold blue]▸ 第 {payload['round']} 轮思考中…[/]")
+    elif kind == "tool_call":
+        console.print(
+            f"[magenta]◆ 调用工具 [bold]{payload['name']}[/bold]  "
+            f"参数 {payload['arguments']}[/]")
+    elif kind == "tool_result":
+        snippet = payload["result"].replace("\n", " ").strip()
+        tail = "…" if len(snippet) > 120 else ""
+        console.print(f"[green]✔ 工具返回：{snippet[:120]}{tail}[/]")
+    elif kind == "answer_delta":
+        # 回复流式逐段打印，不再等整段生成完
+        console.print(payload["text"], end="")
+    elif kind == "done":
+        console.print()
 
 
 async def _handle(agent: WebSearchAgent, text: str) -> None:
@@ -43,12 +73,12 @@ async def _handle(agent: WebSearchAgent, text: str) -> None:
         keyword = text[len("/search "):].strip()
         result = await agent.tool_manager.call_tool(
             "websearch_web_search", {"query": keyword})
-        console.print(Panel(result, title=f"直接检索：{keyword}", border_style="green"))
+        console.print(Panel(result, title=f"▸ 直接检索：{keyword}",
+                             border_style="green"))
         return
 
-    result = await agent.run(text)
+    result = await agent.run(text, on_event=_on_event)
     _print_trace(result["trace"])
-    console.print(Panel(result["reply"], title="Agent 回复", border_style="cyan"))
 
 
 async def main() -> int:
@@ -62,12 +92,14 @@ async def main() -> int:
 
     plugins = [p.plugin_id for p in agent.registry.list_plugins()]
     console.print(Panel(
-        f"已加载插件：{', '.join(plugins)}\n输入问题开始对话，/search 直接检索，/quit 退出。",
-        title="WebSearch Agent TUI", border_style="blue"))
+        f"{PIXEL_LOGO}\n已加载插件：[bold cyan]{', '.join(plugins)}[/]\n"
+        "输入问题开始对话 · `/search 关键词` 直接检索 · `/quit` 退出",
+        title="[bold cyan]WebSearch Agent TUI[/]",
+        border_style="blue", padding=(1, 2)))
 
     while True:
         try:
-            text = console.input("[bold yellow]你：[/bold yellow]").strip()
+            text = console.input("\n[bold yellow]你 ▸ [/bold yellow]").strip()
         except (EOFError, KeyboardInterrupt):
             break
         if not text:

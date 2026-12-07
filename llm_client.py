@@ -1,19 +1,25 @@
-"""DeepSeek（OpenAI 兼容）对话客户端。
+"""DeepSeek（OpenAI 兼容）对话客户端，支持流式输出与函数调用。
 
-通过 httpx 直连 ``/chat/completions``，支持函数调用（tools）。
 配置从环境变量 / .env 读取，密钥不硬编码。
+- ``chat``：非流式获取完整消息（兼容旧调用）；
+- ``astream``：SSE 流式产出文本分片，同时累积工具调用参数，
+  可通过 ``on_delta`` 回调实时回传回复片段，降低等待感。
 """
 
 from __future__ import annotations
 
+import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
 
 
 class LLMError(RuntimeError):
     """模型调用失败时抛出的可读错误。"""
+
+
+OnDelta = Optional[Callable[[str], Awaitable[None]]]
 
 
 class DeepSeekClient:
@@ -34,24 +40,84 @@ class DeepSeekClient:
 
     async def chat(self, messages: List[Dict[str, Any]],
                    tools: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
+        """非流式返回完整消息（保留旧接口）。"""
+        return await self.astream(messages, tools=tools)
+
+    async def astream(self, messages: List[Dict[str, Any]],
+                      tools: Optional[List[Dict[str, Any]]] = None,
+                      on_delta: OnDelta = None) -> Dict[str, Any]:
+        """流式请求，累积回复文本与工具调用，返回组装后的 assistant 消息。
+
+        ``on_delta`` 每收到一段回复文本就被调用一次（异步回调）。
+        """
         payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
+            "stream": True,
         }
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = "auto"
 
+        content_parts: List[str] = []
+        calls: Dict[int, Dict[str, str]] = {}
+
         async with httpx.AsyncClient(timeout=30.0) as client:
-            resp = await client.post(
+            async with client.stream(
+                "POST",
                 f"{self.base_url}/chat/completions",
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
                 },
                 json=payload,
-            )
-            if resp.status_code != 200:
-                raise LLMError(f"模型返回 {resp.status_code}: {resp.text[:300]}")
-            data = resp.json()
-        return data["choices"][0]["message"]
+            ) as resp:
+                if resp.status_code != 200:
+                    body = (await resp.aread()).decode("utf-8", errors="replace")
+                    raise LLMError(f"模型返回 {resp.status_code}: {body[:300]}")
+
+                async for line in resp.aiter_lines():
+                    if not line or not line.startswith("data:"):
+                        continue
+                    data = line[5:].strip()
+                    if data == "[DONE]":
+                        break
+                    try:
+                        chunk = json.loads(data)
+                    except json.JSONDecodeError:
+                        continue
+
+                    choices = chunk.get("choices") or []
+                    if not choices:
+                        continue
+                    delta = choices[0].get("delta") or {}
+
+                    if delta.get("content"):
+                        content_parts.append(delta["content"])
+                        if on_delta is not None:
+                            await on_delta(delta["content"])
+
+                    for tc in (delta.get("tool_calls") or []):
+                        idx = tc.get("index", 0)
+                        slot = calls.setdefault(
+                            idx, {"id": tc.get("id") or "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            slot["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] = fn["name"]
+                        if fn.get("arguments"):
+                            slot["arguments"] += fn["arguments"]
+
+        tool_calls = [
+            {"id": v["id"], "type": "function",
+             "function": {"name": v["name"], "arguments": v["arguments"]}}
+            for v in calls.values()
+        ]
+        message: Dict[str, Any] = {
+            "role": "assistant",
+            "content": "".join(content_parts),
+        }
+        if tool_calls:
+            message["tool_calls"] = tool_calls
+        return message
