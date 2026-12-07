@@ -2,7 +2,8 @@
 
 检索优先级：
     1. DuckDuckGo HTML 端点（通用网页搜索，免 Key）；
-    2. 失败或被限流时降级到 arXiv REST Feed（学术论文检索，免 Key）。
+    2. 失败或无结果时降级到 Bing 中文搜索（免 Key，中文覆盖较好）；
+    3. 仍无结果时降级到 arXiv REST Feed（学术论文检索，免 Key）。
 
 抓取后端：直接请求给定 URL，去除 HTML 标签后返回截断正文。
 """
@@ -17,6 +18,7 @@ from typing import Any
 import httpx
 
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+BING_SEARCH_URL = "https://cn.bing.com/search"
 ARXIV_FEED_URL = "http://export.arxiv.org/api/query"
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) WebSearchTool/0.1"
 FETCH_MAX_CHARS = 2000
@@ -40,6 +42,20 @@ def _parse_ddg(payload: str) -> list[dict[str, str]]:
     return results
 
 
+def _parse_bing(payload: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    for block in re.findall(r'<li class="b_algo".*?</li>', payload, re.S):
+        m = re.search(r"<h2>.*?<a[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>",
+                       block, re.S)
+        if not m:
+            continue
+        sm = re.search(r"<p[^>]*>(.*?)</p>", block, re.S)
+        snippet = _clean(sm.group(1)) if sm else ""
+        results.append({"title": _clean(m.group(2)),
+                        "url": m.group(1), "summary": snippet})
+    return results
+
+
 def _parse_arxiv(payload: str) -> list[dict[str, str]]:
     results: list[dict[str, str]] = []
     ns = {"a": "http://www.w3.org/2005/Atom"}
@@ -56,10 +72,13 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
 
 
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
-    """检索网页，返回标题 / 链接 / 摘要；DDG 不可用时降级 arXiv。"""
+    """检索网页，返回标题 / 链接 / 摘要；依次降级 DDG -> Bing -> arXiv。"""
     async with httpx.AsyncClient(
-        timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+        timeout=10.0, headers={"User-Agent": USER_AGENT,
+                               "Accept-Language": "zh-CN,zh;q=0.9"},
+        follow_redirects=True
     ) as client:
+        # 1. DuckDuckGo HTML
         try:
             resp = await client.get(DDG_HTML_URL, params={"q": query})
             resp.raise_for_status()
@@ -69,6 +88,17 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
         except (httpx.HTTPError, ValueError):
             results = []
 
+        # 2. Bing 中文搜索（中文网页 / 梗类内容覆盖较好）
+        try:
+            resp = await client.get(BING_SEARCH_URL, params={"q": query})
+            resp.raise_for_status()
+            results = _parse_bing(resp.text)
+            if results:
+                return results[:num_results]
+        except (httpx.HTTPError, ValueError):
+            results = []
+
+        # 3. arXiv 学术库兜底；限流(429)、网络错误或非 Atom 时返回空列表
         try:
             resp = await client.get(
                 ARXIV_FEED_URL,
@@ -77,8 +107,6 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
             resp.raise_for_status()
             return _parse_arxiv(resp.text)[:num_results]
         except (httpx.HTTPError, ValueError, ET.ParseError):
-            # arXiv 限流(429)、网络错误或返回非 Atom 内容时，兜底返回空结果，
-            # 由上层提示“未检索到相关结果”，不让异常冒泡到 TUI。
             return []
 
 

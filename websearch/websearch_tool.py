@@ -24,9 +24,10 @@ class WebSearchTool(ToolBase):
                     tool_name="web_search",
                     server_name=self.SERVER_NAME,
                     description=(
-                        "Search the web for a keyword or question. "
-                        "Returns title, URL and summary for each hit. "
-                        "Use it when the user needs up-to-date or external information."
+                        "Search the web for up-to-date external facts, data "
+                        "or references. Common knowledge, historical events "
+                        "and internet memes may have no results; do not retry "
+                        "with synonyms when the result is empty."
                     ),
                     parameters={
                         "type": "object",
@@ -76,7 +77,8 @@ class WebSearchTool(ToolBase):
         results: List[Dict[str, str]] = await engines.search_web(
             query, num_results=int(num_results or 5))
         if not results:
-            return "未检索到相关结果。"
+            return ("未检索到相关结果。请结合你已有的知识直接回答，"
+                    "不要再换同义词或语种重复搜索。")
         lines = [f"检索关键词：{query}（共 {len(results)} 条）"]
         for i, item in enumerate(results, 1):
             lines.append(

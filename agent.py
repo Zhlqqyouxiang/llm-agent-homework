@@ -16,6 +16,19 @@ import websearch
 
 OnEvent = Optional[Callable[..., Awaitable[None]]]
 
+SYSTEM_PROMPT = (
+    "你是一个挂载了网页检索工具的中文对话助手，用简体中文回答。规则：\n"
+    "1. 只有问题需要最新事实、外部资料、具体数据，或训练截止后才出现的信息时，"
+    "才调用 web_search。\n"
+    "2. 概念解释、常识、历史事件、流行文化与网络梗等，优先使用你自身已有知识"
+    "直接回答，不要为了“找来源”反复搜索。\n"
+    "3. 若检索工具返回“未检索到相关结果”，不要再换同义词、换语种重复搜索；"
+    "直接结合自身知识回答，并注明该结论基于已有知识、未检索到公开来源。\n"
+    "4. 解释网络梗时，直接说明出处、本意或引申义、常见用法，表述清晰，"
+    "不要罗列多种不确定的猜测。\n"
+    "5. 回答简洁有条理。"
+)
+
 
 class WebSearchAgent:
     """挂载 websearch 插件、能根据模型决策调用工具的对话 Agent。"""
@@ -58,16 +71,22 @@ class WebSearchAgent:
             if on_event is not None:
                 await on_event(kind, **payload)
 
-        messages: List[Dict[str, Any]] = [{"role": "user", "content": query}]
+        messages: List[Dict[str, Any]] = [
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": query},
+        ]
         trace: List[Dict[str, Any]] = []
         final_content = ""
+        empty_searches = 0
 
         for round_no in range(1, self.MAX_ROUNDS + 1):
             await emit("thinking", round=round_no)
 
+            # 连续两次检索为空后，本轮不再提供工具，强制模型用已有知识作答
+            tools = None if empty_searches >= 2 else self._tools_schema
             message = await self.llm.astream(
                 messages,
-                tools=self._tools_schema,
+                tools=tools,
                 on_delta=lambda text: emit("answer_delta", text=text),
             )
             messages.append(message)
@@ -90,6 +109,11 @@ class WebSearchAgent:
                 trace.append({"tool": name, "arguments": arguments,
                               "result": result})
                 await emit("tool_result", name=name, result=result)
+
+                if result.startswith("未检索到"):
+                    empty_searches += 1
+                else:
+                    empty_searches = 0
 
                 messages.append({
                     "role": "tool",
