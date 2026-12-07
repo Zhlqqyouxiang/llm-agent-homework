@@ -34,7 +34,9 @@ SYSTEM_PROMPT = (
     "不要再换词检索或抓取更多页面。\n"
     "7. 回答前先核对给定的检索参考资料；资料与问题相关时，据此组织答案，"
     "不要忽略已有资料。\n"
-    "8. 回答简洁有条理。"
+    "8. 若检索结果与问题无关，不要用记忆中相近的其他人物、选手或梗强行"
+    "对应顶替；没有可靠依据就明确说明不确定，不要把另一个相近梗写成答案。\n"
+    "9. 回答简洁有条理。"
 )
 
 
@@ -79,17 +81,23 @@ class WebSearchAgent:
             if on_event is not None:
                 await on_event(kind, **payload)
 
+        trace: List[Dict[str, Any]] = []
+
         # 确定性预检索：先跑一次联网检索，把摘要并入上下文，
         # 避免模型不主动调工具时缺少外部资料可参考
         prelim = await self.tool_manager.call_tool(
             "websearch_web_search", {"query": query, "num_results": 5})
+        trace.append({
+            "round": 0, "tool": "websearch_web_search",
+            "arguments": {"query": query, "num_results": 5},
+            "result": prelim,
+        })
 
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "system", "content": f"检索参考资料：\n{prelim}"},
             {"role": "user", "content": query},
         ]
-        trace: List[Dict[str, Any]] = []
         final_content = ""
         empty_searches = 0
         tool_call_total = 0

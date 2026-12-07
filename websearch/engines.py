@@ -39,6 +39,23 @@ def _clean(text: str) -> str:
     return _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", text))).strip()
 
 
+_QUERY_TAIL_STOPS = [
+    "下一句是什么", "是什么梗", "怎么回事", "是什么意思", "什么意思",
+    "下一句", "是什么", "是谁", "啥意思", "出处", "什么梗",
+]
+
+
+def _normalize_query(query: str) -> str:
+    """去掉句尾疑问虚词，避免长问句干扰关键词检索；英文查询原样保留。"""
+    q = query.strip().rstrip("？?。，,！! ")
+    if re.search(r"[\u4e00-\u9fff]", q):
+        for stop in _QUERY_TAIL_STOPS:
+            if q.endswith(stop):
+                q = q[: -len(stop)].strip()
+                break
+    return q or query
+
+
 def _parse_ddg(payload: str) -> list[dict[str, str]]:
     results: list[dict[str, str]] = []
     blocks = re.findall(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>',
@@ -81,6 +98,7 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
 
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     """检索网页，返回标题 / 链接 / 摘要；依次降级 DDG -> Bing -> arXiv。"""
+    query = _normalize_query(query)
     async with httpx.AsyncClient(
         timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
     ) as client:
