@@ -72,6 +72,8 @@ async def _on_event(kind: str, **payload) -> None:
         console.print(payload["text"], end="")
     elif kind == "done":
         console.print()
+        if payload.get("disclosure"):
+            console.print(f"[dim cyan]🔧 {payload['disclosure']}[/]")
 
 
 async def _handle(agent: WebSearchAgent, text: str) -> None:

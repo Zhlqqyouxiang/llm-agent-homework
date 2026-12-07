@@ -36,7 +36,9 @@ SYSTEM_PROMPT = (
     "不要忽略已有资料。\n"
     "8. 若检索结果与问题无关，不要用记忆中相近的其他人物、选手或梗强行"
     "对应顶替；没有可靠依据就明确说明不确定，不要把另一个相近梗写成答案。\n"
-    "9. 回答简洁有条理。"
+    "9. 作答时须披露信息来源：若参考了联网检索资料，在答案末尾标注"
+    "「信息来源：联网网页检索」；若仅凭自身知识作答，注明「基于自身知识，未联网检索」。\n"
+    "10. 回答简洁有条理。"
 )
 
 
@@ -92,6 +94,10 @@ class WebSearchAgent:
             "arguments": {"query": query, "num_results": 5},
             "result": prelim,
         })
+        await emit("tool_call", round=0, name="websearch_web_search",
+                   arguments={"query": query, "num_results": 5})
+        await emit("tool_result", round=0, name="websearch_web_search",
+                   result=prelim)
 
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
@@ -159,5 +165,11 @@ class WebSearchAgent:
         else:
             final_content = "已达到最大工具调用轮数，仍未得到最终回复。"
 
-        await emit("done", reply=final_content, trace=trace)
-        return {"reply": final_content, "trace": trace}
+        n_search = sum(1 for s in trace if s["tool"] == "websearch_web_search")
+        n_fetch = sum(1 for s in trace if s["tool"] == "websearch_fetch_page")
+        disclosure = f"本轮共调用联网检索工具 {n_search} 次"
+        if n_fetch:
+            disclosure += f"，抓取网页 {n_fetch} 次"
+        await emit("done", reply=final_content, trace=trace,
+                   disclosure=disclosure)
+        return {"reply": final_content, "trace": trace, "disclosure": disclosure}

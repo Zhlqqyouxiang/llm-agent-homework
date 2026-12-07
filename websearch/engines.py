@@ -19,6 +19,8 @@ import httpx
 
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
 BING_SEARCH_URL = "https://cn.bing.com/search"
+SOGOU_SEARCH_URL = "https://www.sogou.com/web"
+SO360_SEARCH_URL = "https://www.so.com/s"
 ARXIV_FEED_URL = "http://export.arxiv.org/api/query"
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
@@ -81,6 +83,39 @@ def _parse_bing(payload: str) -> list[dict[str, str]]:
     return results
 
 
+def _parse_sogou(payload: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    titles = re.findall(
+        r'<h3 class="vr-title[^>]*>\s*<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+        payload, re.S)
+    sums = re.findall(
+        r'<div class="fz-mid space-txt"[^>]*>(.*?)</div>', payload, re.S)
+    for i, (href, title) in enumerate(titles):
+        url = href if href.startswith("http") else "https://www.sogou.com" + href
+        summary = _clean(sums[i]) if i < len(sums) else ""
+        results.append({"title": _clean(title), "url": url, "summary": summary})
+    return results
+
+
+def _parse_so360(payload: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    blocks = re.findall(r'<li class="res-list"[^>]*>(.*?)</li>', payload, re.S)
+    for block in blocks:
+        m = re.search(
+            r'<h3\s+class="res-title"><a[^>]*href="([^"]+)"'
+            r'(?:[^>]*data-mdurl="([^"]*)")?[^>]*>(.*?)</a>',
+            block, re.S)
+        if not m:
+            continue
+        href, mdurl, title = m.group(1), m.group(2), m.group(3)
+        sm = re.search(r'<span class="res-list-summary"[^>]*>(.*?)</span>',
+                       block, re.S)
+        summary = _clean(sm.group(1)) if sm else ""
+        results.append({"title": _clean(title), "url": mdurl or href,
+                        "summary": summary})
+    return results
+
+
 def _parse_arxiv(payload: str) -> list[dict[str, str]]:
     results: list[dict[str, str]] = []
     ns = {"a": "http://www.w3.org/2005/Atom"}
@@ -96,42 +131,67 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
     return results
 
 
+async def _fetch_bing(client: httpx.AsyncClient, query: str,
+                      _n: int) -> list[dict[str, str]]:
+    resp = await client.get(BING_SEARCH_URL, params={"q": query})
+    resp.raise_for_status()
+    return _parse_bing(resp.text)
+
+
+async def _fetch_sogou(client: httpx.AsyncClient, query: str,
+                       _n: int) -> list[dict[str, str]]:
+    resp = await client.get(SOGOU_SEARCH_URL, params={"query": query})
+    resp.raise_for_status()
+    return _parse_sogou(resp.text)
+
+
+async def _fetch_so360(client: httpx.AsyncClient, query: str,
+                       _n: int) -> list[dict[str, str]]:
+    resp = await client.get(SO360_SEARCH_URL, params={"q": query})
+    resp.raise_for_status()
+    return _parse_so360(resp.text)
+
+
+async def _fetch_ddg(client: httpx.AsyncClient, query: str,
+                     _n: int) -> list[dict[str, str]]:
+    resp = await client.get(DDG_HTML_URL, params={"q": query})
+    resp.raise_for_status()
+    return _parse_ddg(resp.text)
+
+
+async def _fetch_arxiv(client: httpx.AsyncClient, query: str,
+                       n: int) -> list[dict[str, str]]:
+    resp = await client.get(
+        ARXIV_FEED_URL,
+        params={"search_query": f"all:{query}", "max_results": n})
+    resp.raise_for_status()
+    return _parse_arxiv(resp.text)
+
+
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
-    """检索网页，返回标题 / 链接 / 摘要；依次降级 DDG -> Bing -> arXiv。"""
+    """多源聚合检索：Bing -> 搜狗 -> 360 -> DuckDuckGo -> arXiv，按链接去重。"""
     query = _normalize_query(query)
+    sources = [_fetch_bing, _fetch_sogou, _fetch_so360,
+               _fetch_ddg, _fetch_arxiv]
+    collected: list[dict[str, str]] = []
+    seen: set[str] = set()
     async with httpx.AsyncClient(
         timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
     ) as client:
-        # 1. DuckDuckGo HTML
-        try:
-            resp = await client.get(DDG_HTML_URL, params={"q": query})
-            resp.raise_for_status()
-            results = _parse_ddg(resp.text)
-            if results:
-                return results[:num_results]
-        except (httpx.HTTPError, ValueError):
-            results = []
-
-        # 2. Bing 中文搜索（中文网页 / 梗类内容覆盖较好）
-        try:
-            resp = await client.get(BING_SEARCH_URL, params={"q": query})
-            resp.raise_for_status()
-            results = _parse_bing(resp.text)
-            if results:
-                return results[:num_results]
-        except (httpx.HTTPError, ValueError):
-            results = []
-
-        # 3. arXiv 学术库兜底；限流(429)、网络错误或非 Atom 时返回空列表
-        try:
-            resp = await client.get(
-                ARXIV_FEED_URL,
-                params={"search_query": f"all:{query}", "max_results": num_results},
-            )
-            resp.raise_for_status()
-            return _parse_arxiv(resp.text)[:num_results]
-        except (httpx.HTTPError, ValueError, ET.ParseError):
-            return []
+        for fetch in sources:
+            try:
+                results = await fetch(client, query, num_results)
+            except (httpx.HTTPError, ValueError, ET.ParseError):
+                continue
+            for item in results:
+                url = item.get("url") or ""
+                if not url or url in seen:
+                    continue
+                seen.add(url)
+                collected.append(item)
+                if len(collected) >= num_results:
+                    return collected[:num_results]
+    return collected[:num_results]
 
 
 async def fetch_page(url: str) -> dict[str, Any]:
