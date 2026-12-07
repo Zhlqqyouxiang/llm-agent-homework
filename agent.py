@@ -32,7 +32,9 @@ SYSTEM_PROMPT = (
     "可能有多种说法”，不得把推测写成确定定义，更不要把字面联想当作梗的本义。\n"
     "6. 工具返回后，优先基于已有检索/抓取结果综合作答；除非确实缺少关键事实，"
     "不要再换词检索或抓取更多页面。\n"
-    "7. 回答简洁有条理。"
+    "7. 回答前先核对给定的检索参考资料；资料与问题相关时，据此组织答案，"
+    "不要忽略已有资料。\n"
+    "8. 回答简洁有条理。"
 )
 
 
@@ -77,8 +79,14 @@ class WebSearchAgent:
             if on_event is not None:
                 await on_event(kind, **payload)
 
+        # 确定性预检索：先跑一次联网检索，把摘要并入上下文，
+        # 避免模型不主动调工具时缺少外部资料可参考
+        prelim = await self.tool_manager.call_tool(
+            "websearch_web_search", {"query": query, "num_results": 5})
+
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "system", "content": f"检索参考资料：\n{prelim}"},
             {"role": "user", "content": query},
         ]
         trace: List[Dict[str, Any]] = []

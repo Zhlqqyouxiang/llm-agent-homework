@@ -20,8 +20,16 @@ import httpx
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
 BING_SEARCH_URL = "https://cn.bing.com/search"
 ARXIV_FEED_URL = "http://export.arxiv.org/api/query"
-USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) WebSearchTool/0.1"
+USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+              "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 FETCH_MAX_CHARS = 2000
+
+_COMMON_HEADERS = {
+    "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9",
+    "Referer": "https://cn.bing.com/",
+}
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -74,9 +82,7 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     """检索网页，返回标题 / 链接 / 摘要；依次降级 DDG -> Bing -> arXiv。"""
     async with httpx.AsyncClient(
-        timeout=10.0, headers={"User-Agent": USER_AGENT,
-                               "Accept-Language": "zh-CN,zh;q=0.9"},
-        follow_redirects=True
+        timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
     ) as client:
         # 1. DuckDuckGo HTML
         try:
@@ -114,7 +120,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
     """抓取给定 URL 的正文，去除标签并截断；失败时返回错误文本而不抛异常。"""
     try:
         async with httpx.AsyncClient(
-            timeout=10.0, headers={"User-Agent": USER_AGENT}, follow_redirects=True
+            timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
         ) as client:
             resp = await client.get(url)
             resp.raise_for_status()
