@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import httpx
@@ -18,6 +19,15 @@ import httpx
 
 class LLMError(RuntimeError):
     """模型调用失败时抛出的可读错误。"""
+
+
+def _debug_log(msg: str) -> None:
+    try:
+        path = os.path.join(os.path.expanduser("~"), ".harness_debug.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except OSError:
+        pass
 
 
 OnDelta = Optional[Callable[[str], Awaitable[None]]]
@@ -63,10 +73,13 @@ class DeepSeekClient:
         content_parts: List[str] = []
         calls: Dict[int, Dict[str, str]] = {}
 
+        endpoint = f"{self.base_url}/chat/completions"
+        _debug_log(f"POST {endpoint} model={self.model}")
+
         async with httpx.AsyncClient(timeout=30.0) as client:
             async with client.stream(
                 "POST",
-                f"{self.base_url}/chat/completions",
+                endpoint,
                 headers={
                     "Authorization": f"Bearer {self.api_key}",
                     "Content-Type": "application/json",
@@ -75,6 +88,7 @@ class DeepSeekClient:
             ) as resp:
                 if resp.status_code != 200:
                     body = (await resp.aread()).decode("utf-8", errors="replace")
+                    _debug_log(f"HTTP {resp.status_code} {body[:300]}")
                     raise LLMError(f"模型返回 {resp.status_code}: {body[:300]}")
 
                 async for line in resp.aiter_lines():
@@ -87,6 +101,12 @@ class DeepSeekClient:
                         chunk = json.loads(data)
                     except json.JSONDecodeError:
                         continue
+
+                    if chunk.get("error"):
+                        err = chunk["error"]
+                        msg = err.get("message", err) if isinstance(err, dict) else err
+                        _debug_log(f"模型错误: {msg}")
+                        raise LLMError(f"模型错误: {msg}")
 
                     choices = chunk.get("choices") or []
                     if not choices:
@@ -117,6 +137,10 @@ class DeepSeekClient:
              "function": {"name": v["name"], "arguments": v["arguments"]}}
             for v in calls.values()
         ]
+        if not content_parts and not tool_calls:
+            _debug_log("模型返回空内容：无文本、无工具调用")
+            raise LLMError("模型返回空内容（无文本、无工具调用）")
+        _debug_log(f"resp: content_chars={len(''.join(content_parts))} tool_calls={len(tool_calls)}")
         message: Dict[str, Any] = {
             "role": "assistant",
             "content": "".join(content_parts),

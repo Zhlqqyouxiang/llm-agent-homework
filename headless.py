@@ -12,6 +12,7 @@ stdout 用 <hb_result> 包住最终 JSON：
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 import sys
@@ -47,6 +48,28 @@ def parse_args(argv: List[str]) -> Tuple[str, str, str]:
     return baseurl, key, prompt
 
 
+def _debug(msg: str) -> None:
+    try:
+        path = os.path.join(os.path.expanduser("~"), ".harness_debug.log")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(f"[{time.strftime('%H:%M:%S')}] {msg}\n")
+    except OSError:
+        pass
+
+
+def model_from_key(key: str) -> str:
+    """从临时凭据 base64 段解码出平台指定的模型名，失败返回空串。"""
+    try:
+        payload = key.split(".")[0]
+        raw = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode()
+        parts = raw.split(":")
+        if len(parts) >= 6 and parts[0] == "model":
+            return parts[5]
+    except Exception:
+        pass
+    return ""
+
+
 def write_trace(query: str, result: Dict[str, Any]) -> str:
     now = int(time.time() * 1000)
     records: List[Dict[str, Any]] = []
@@ -73,14 +96,18 @@ def write_trace(query: str, result: Dict[str, Any]) -> str:
 async def main() -> int:
     load_dotenv()
     baseurl, key, query = parse_args(sys.argv[1:])
+    model = model_from_key(key) or os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    _debug(f"argv={sys.argv[1:]}")
+    _debug(f"baseurl={baseurl} model={model} key={key[:6]}***")
     if not query:
+        _debug("错误：题目为空")
         print("错误：未收到 prompt 题目", file=sys.stderr)
         return 1
     if not baseurl or not key:
+        _debug("错误：缺少 --baseurl 或 --key")
         print("错误：缺少 --baseurl 或 --key", file=sys.stderr)
         return 1
 
-    model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
     llm = DeepSeekClient(api_key=key, base_url=baseurl, model=model)
 
     tool_manager = ToolManager(config=None)
