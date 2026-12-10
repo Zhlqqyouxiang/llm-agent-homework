@@ -71,6 +71,22 @@ def model_from_key(key: str) -> str:
     return ""
 
 
+def _save_answer(query: str, result: Dict[str, Any]) -> None:
+    try:
+        path = os.path.join(os.path.expanduser("~"), ".harness_answers.jsonl")
+        record = {
+            "time": int(time.time() * 1000),
+            "question": re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", query),
+            "answer": result["reply"],
+            "trace_rounds": len(result["trace"]),
+            "disclosure": result.get("disclosure", ""),
+        }
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
 def write_trace(query: str, result: Dict[str, Any]) -> str:
     now = int(time.time() * 1000)
     records: List[Dict[str, Any]] = []
@@ -121,6 +137,7 @@ async def main() -> int:
     await agent.prepare()
 
     result = await agent.run(query)
+    _save_answer(query, result)
     trace_path = write_trace(query, result)
 
     payload = {

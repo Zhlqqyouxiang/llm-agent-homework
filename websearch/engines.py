@@ -37,6 +37,16 @@ _COMMON_HEADERS = {
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 
+_NOISE_TITLE = re.compile(
+    r"汉语汉字|汉典|字典|汉语国学|部首|拼音|汉字的意思|汉语词语|拼音组词"
+    r"|汉语词典|国学|字的拼音"
+)
+
+
+def _is_noise(item: dict[str, str]) -> bool:
+    t = item.get("title") or ""
+    return bool(_NOISE_TITLE.search(t))
+
 
 def _clean(text: str) -> str:
     return _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", text))).strip()
@@ -186,7 +196,7 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
                 continue
             for item in results:
                 url = item.get("url") or ""
-                if not url or url in seen:
+                if not url or url in seen or _is_noise(item):
                     continue
                 seen.add(url)
                 collected.append(item)
