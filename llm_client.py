@@ -108,61 +108,67 @@ class DeepSeekClient:
         endpoint = f"{self.base_url}/chat/completions"
         _debug_log(f"POST {endpoint} model={self.model}")
 
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            async with client.stream(
-                "POST",
-                endpoint,
-                headers={
-                    "Authorization": f"Bearer {self.api_key}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-            ) as resp:
-                if resp.status_code != 200:
-                    body = (await resp.aread()).decode("utf-8", errors="replace")
-                    _debug_log(f"HTTP {resp.status_code} {body[:300]}")
-                    raise LLMError(f"模型返回 {resp.status_code}: {body[:300]}")
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                async with client.stream(
+                    "POST",
+                    endpoint,
+                    headers={
+                        "Authorization": f"Bearer {self.api_key}",
+                        "Content-Type": "application/json",
+                    },
+                    json=payload,
+                ) as resp:
+                    if resp.status_code != 200:
+                        body = (await resp.aread()).decode("utf-8", errors="replace")
+                        _debug_log(f"HTTP {resp.status_code} {body[:300]}")
+                        raise LLMError(f"模型返回 {resp.status_code}: {body[:300]}")
 
-                async for line in resp.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    data = line[5:].strip()
-                    if data == "[DONE]":
-                        break
-                    try:
-                        chunk = json.loads(data)
-                    except json.JSONDecodeError:
-                        continue
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunk = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
 
-                    if chunk.get("error"):
-                        err = chunk["error"]
-                        msg = err.get("message", err) if isinstance(err, dict) else err
-                        _debug_log(f"模型错误: {msg}")
-                        raise LLMError(f"模型错误: {msg}")
+                        if chunk.get("error"):
+                            err = chunk["error"]
+                            msg = err.get("message", err) if isinstance(err, dict) else err
+                            _debug_log(f"模型错误: {msg}")
+                            raise LLMError(f"模型错误: {msg}")
 
-                    choices = chunk.get("choices") or []
-                    if not choices:
-                        continue
-                    delta = choices[0].get("delta") or {}
+                        choices = chunk.get("choices") or []
+                        if not choices:
+                            continue
+                        delta = choices[0].get("delta") or {}
 
-                    if delta.get("content"):
-                        content_parts.append(delta["content"])
-                        if on_delta is not None:
-                            ret = on_delta(delta["content"])
-                            if inspect.isawaitable(ret):
-                                await ret
+                        if delta.get("content"):
+                            content_parts.append(delta["content"])
+                            if on_delta is not None:
+                                ret = on_delta(delta["content"])
+                                if inspect.isawaitable(ret):
+                                    await ret
 
-                    for tc in (delta.get("tool_calls") or []):
-                        idx = tc.get("index", 0)
-                        slot = calls.setdefault(
-                            idx, {"id": tc.get("id") or "", "name": "", "arguments": ""})
-                        if tc.get("id"):
-                            slot["id"] = tc["id"]
-                        fn = tc.get("function") or {}
-                        if fn.get("name"):
-                            slot["name"] = fn["name"]
-                        if fn.get("arguments"):
-                            slot["arguments"] += fn["arguments"]
+                        for tc in (delta.get("tool_calls") or []):
+                            idx = tc.get("index", 0)
+                            slot = calls.setdefault(
+                                idx, {"id": tc.get("id") or "", "name": "", "arguments": ""})
+                            if tc.get("id"):
+                                slot["id"] = tc["id"]
+                            fn = tc.get("function") or {}
+                            if fn.get("name"):
+                                slot["name"] = fn["name"]
+                            if fn.get("arguments"):
+                                slot["arguments"] += fn["arguments"]
+        except LLMError:
+            raise
+        except httpx.HTTPError as exc:
+            _debug_log(f"模型连接失败: {exc}")
+            raise LLMError(f"模型连接失败：{exc}") from exc
 
         tool_calls = [
             {"id": v["id"], "type": "function",
