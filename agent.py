@@ -134,7 +134,7 @@ class WebSearchAgent:
         final_content = ""
         empty_searches = 0
         tool_call_total = 0
-        max_tool_calls = 3
+        max_tool_calls = 4
 
         for round_no in range(1, self.MAX_ROUNDS + 1):
             await emit("thinking", round=round_no)
@@ -155,6 +155,12 @@ class WebSearchAgent:
             if not tool_calls:
                 final_content = content
                 await emit("answer_delta", text=content)
+                break
+
+            # 工具已耗尽，模型仍要求调用：不再执行，直接以现有资料作答
+            if tools is None:
+                final_content = content or "未检索到可靠的公开资料，无法确认该问题的答案。"
+                await emit("answer_delta", text=final_content)
                 break
 
             # 工具轮里模型先说的过渡/判断文字，归类为决策旁白（思考过程）披露
