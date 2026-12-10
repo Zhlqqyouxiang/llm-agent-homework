@@ -29,7 +29,12 @@ SO360_SEARCH_URL = "https://www.so.com/s"
 ARXIV_FEED_URL = "http://export.arxiv.org/api/query"
 USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
+MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+              "AppleWebKit/605.1.15 Mobile/15E148")
 FETCH_MAX_CHARS = 2000
+
+_ZHIHU_PEOPLE_RE = re.compile(
+    r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
 
 _COMMON_HEADERS = {
     "User-Agent": USER_AGENT,
@@ -259,8 +264,48 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     return collected[:num_results]
 
 
+async def _fetch_zhihu_member(url: str) -> Optional[dict[str, Any]]:
+    """走知乎 v4 成员接口取公开计数；桌面 UA 会 403，需移动 UA。"""
+    m = _ZHIHU_PEOPLE_RE.search(url)
+    if not m:
+        return None
+    token = m.group(1)
+    api = (f"https://www.zhihu.com/api/v4/members/{token}"
+           "?include=answer_count,articles_count,follower_count,headline")
+    headers = {"User-Agent": MOBILE_UA,
+               "Accept": "application/json",
+               "Accept-Language": "zh-CN,zh;q=0.9",
+               "Referer": f"https://www.zhihu.com/people/{token}"}
+    try:
+        async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
+            r = await client.get(api)
+            r.raise_for_status()
+            d = r.json()
+        if not d.get("answer_count") and not d.get("name"):
+            return None
+        name = d.get("name") or ""
+        parts = [f"知乎用户 {name}（{token}）公开主页数据："]
+        if d.get("answer_count") is not None:
+            parts.append(f"回答 {d['answer_count']} 个")
+        if d.get("articles_count") is not None:
+            parts.append(f"文章 {d['articles_count']} 篇")
+        if d.get("follower_count") is not None:
+            parts.append(f"关注者 {d['follower_count']} 人")
+        headline = (d.get("headline") or "").strip()
+        if headline:
+            parts.append(f"简介：{headline}")
+        return {"url": url, "status": 200,
+                "length": len(" ".join(parts)),
+                "content": "，".join(parts)}
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
 async def fetch_page(url: str) -> dict[str, Any]:
     """抓取给定 URL 正文；优先 DeepSeek 服务端解析，失败回退裸 HTTP 去标签。"""
+    zh = await _fetch_zhihu_member(url)
+    if zh is not None:
+        return zh
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if key:
         try:

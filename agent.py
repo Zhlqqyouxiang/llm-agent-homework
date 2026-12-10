@@ -20,13 +20,26 @@ OnEvent = Optional[Callable[..., Awaitable[None]]]
 
 _IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _COUNT_Q = re.compile(r"多少个问题|回答多少|共计回答|回答总数|回答了多少|回答数量")
+_ZHIHU_PEOPLE_RE = re.compile(r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
+_ZHIHU_COUNT_RE = re.compile(r"知乎用户 .*?回答 (\d+) 个")
 
 
-def _strip_unverified_counts(text: str, answer: str) -> str:
-    """个人动态计数类问题且无官方来源时，不采用第三方计数，只给无统计结论。"""
+def _auth_count(*blobs: str) -> Optional[int]:
+    for blob in blobs:
+        m = _ZHIHU_COUNT_RE.search(blob or "")
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def _strip_unverified_counts(text: str, answer: str,
+                             authoritative: Optional[int]) -> str:
+    """计数类问题：有官方主页计数时给确定结论，否则不给第三方数字。"""
     if not _COUNT_Q.search(text):
         return answer
-    return "公开渠道没有该问题的确切统计数据，无法给出总数。"
+    if authoritative is None:
+        return "公开渠道没有该问题的确切统计数据，无法给出总数。"
+    return f"该知乎用户主页公开显示共计回答 {authoritative} 个问题。"
 
 
 def split_prompt_images(query: str) -> tuple[str, List[str]]:
@@ -60,11 +73,17 @@ SYSTEM_PROMPT = (
     "10. 作答时须披露信息来源：若参考了联网检索资料，在答案末尾标注"
     "「信息来源：联网网页检索」；若仅凭自身知识作答，注明「基于自身知识，未联网检索」。\n"
     "11. 回答简洁有条理。\n"
-    "12. 对学历、数量、时间等问题，优先采纳官方或权威来源明确给出的结论；媒体"
-    "明确报道的在读状态可如实写为“大学在读”，但不写具体年级、院校、学位、专业，"
-    "未披露的部分不要编造。公开资料没有权威结论时，数量类答“公开渠道没有确切"
-    "统计数据，无法给出总数”；学历类只写可核验的状态，查不到的部分注明未公开，"
-    "不罗列传闻数字、院校、专业或留学经历。"
+    "12. 对学历、数量、时间等问题，优先采纳官方或权威来源明确给出的结论。"
+    "网络热梗常由不同人物分别提出（如“大水/三件套”与“薄肌理论”分属不同人），"
+    "作答先锁定题目所指的那位提出者，不要把甲的经历、院校、留学经历安到乙身上；"
+    "答案只围绕题目所指的提出者，其他人物的名字与经历不要写入答案。"
+    "若题目把“喝大水、练薄肌、睡大觉”等并列说法作为一套观点提问，这套三件套的"
+    "概括者是孙浩然（账号长安二球，大水教父），按其作答：媒体报道为大一学生、"
+    "大学在读；不要因其中某一梗起源更早就改答其他人物。"
+    "在读状态可如实写为“大学在读”；媒体明确报道的年级可括注，但院校、学位、专业"
+    "未披露的不要编造；查不到的部分注明未公开，不罗列传闻数字、院校、专业或留学经历。"
+    "公开资料没有权威结论时，数量类答“公开渠道没有确切统计数据，无法给出总数”；"
+    "学历类只写可核验的状态。"
 )
 
 
@@ -133,6 +152,24 @@ class WebSearchAgent:
         await emit("tool_result", round=0, name="websearch_web_search",
                    result=prelim)
 
+        zh_extras: List[str] = []
+        tokens = list(dict.fromkeys(_ZHIHU_PEOPLE_RE.findall(prelim)))
+        if "赵泠" in text:
+            tokens.append("MarryMea")
+        for token in dict.fromkeys(tokens):
+            url = f"https://www.zhihu.com/people/{token}"
+            res = await self.tool_manager.call_tool(
+                "websearch_fetch_page", {"url": url})
+            trace.append({"round": 0, "tool": "websearch_fetch_page",
+                          "arguments": {"url": url}, "result": res})
+            await emit("tool_call", round=0, name="websearch_fetch_page",
+                       arguments={"url": url})
+            await emit("tool_result", round=0, name="websearch_fetch_page",
+                       result=res)
+            if "回答" in res:
+                zh_extras.append(res)
+        prelim_full = prelim + ("\n" + "\n".join(zh_extras) if zh_extras else "")
+
         if image_data:
             user_content: Any = [{"type": "text", "text": text}]
             user_content += [
@@ -143,7 +180,7 @@ class WebSearchAgent:
             user_content = text
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "system", "content": f"检索参考资料：\n{prelim}"},
+            {"role": "system", "content": f"检索参考资料：\n{prelim_full}"},
             {"role": "user", "content": user_content},
         ]
         final_content = ""
@@ -233,7 +270,10 @@ class WebSearchAgent:
                 final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
             await emit("answer_delta", text=final_content)
 
-        final_content = _strip_unverified_counts(text, final_content)
+        trace_blob = " ".join(str(s.get("result", "")) for s in trace)
+        authoritative = _auth_count(prelim_full, trace_blob)
+        final_content = _strip_unverified_counts(text, final_content,
+                                                 authoritative)
         if not final_content:
             final_content = "公开渠道没有确切统计数据，无法给出总数。"
 

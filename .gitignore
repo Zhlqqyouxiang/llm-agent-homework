@@ -13,3 +13,6 @@ venv/
 # 跑分产物轨迹
 harness_trace.json
 harness_trace.jsonl
+harness_debug.log
+*.log
+.harness_answers.jsonl
