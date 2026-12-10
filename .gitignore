@@ -9,3 +9,6 @@ __pycache__/
 # 虚拟环境
 .venv/
 venv/
+
+# 跑分产物轨迹
+harness_trace.json

@@ -80,6 +80,23 @@ python3 main.py
 模型决策调用 `websearch_web_search`（参数 `query`、`num_results`），
 工具返回结果后模型甄别相关性并归纳要点。
 
+## Headless 跑分（harness-bench）
+
+`headless.py` 是非交互入口，供 Runner 在 `--` 后接入：
+
+```bash
+python3 headless.py "题目"          # 命令行传题
+echo "题目" | python3 headless.py   # stdin 传题
+HARNESS_JSON=1 python3 headless.py "题目"   # 输出 JSON：reply / trace / disclosure
+```
+
+题目优先取命令行参数，无参数时读 stdin；轨迹同时写入当前目录 `harness_trace.json`。
+Runner 侧命令形如：
+
+```bash
+harness-bench run --data-id websearch-bench@v1 -- python3 headless.py
+```
+
 ## 离线测试（无需 Key、无需联网）
 
 ```bash
