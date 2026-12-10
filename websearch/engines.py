@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import html
+import os
 import re
 import xml.etree.ElementTree as ET
 from typing import Any, Optional
@@ -19,6 +20,8 @@ from typing import Any, Optional
 import httpx
 
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+DS_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
+DS_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
 BAIDU_SEARCH_URL = "https://www.baidu.com/s"
 BING_SEARCH_URL = "https://cn.bing.com/search"
 SOGOU_SEARCH_URL = "https://www.sogou.com/web"
@@ -161,6 +164,31 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
     return results
 
 
+async def _fetch_deepseek(client: httpx.AsyncClient, query: str,
+                           n: int) -> list[dict[str, str]]:
+    """DeepSeek 官方网页搜索端点，复用 DEEPSEEK_API_KEY；无 Key 或失败时返回空。"""
+    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if not key:
+        return []
+    q = query[:128]
+    resp = await client.post(
+        DS_SEARCH_URL,
+        headers={"Authorization": f"Bearer {key}",
+                 "Content-Type": "application/json"},
+        json={"query": q, "count": min(max(n, 1), 10), "need_content": False},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    results: list[dict[str, str]] = []
+    for it in data.get("results", []):
+        results.append({
+            "title": it.get("title") or "",
+            "url": it.get("url") or "",
+            "summary": it.get("summary") or it.get("snippet") or "",
+        })
+    return results
+
+
 async def _fetch_baidu(client: httpx.AsyncClient, query: str,
                        _n: int) -> list[dict[str, str]]:
     resp = await client.get(BAIDU_SEARCH_URL, params={"wd": query})
@@ -208,8 +236,8 @@ async def _fetch_arxiv(client: httpx.AsyncClient, query: str,
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     """多源聚合检索：Bing -> 搜狗 -> 360 -> DuckDuckGo -> arXiv，按链接去重。"""
     query = _normalize_query(query)
-    sources = [_fetch_baidu, _fetch_so360, _fetch_bing, _fetch_sogou,
-               _fetch_ddg, _fetch_arxiv]
+    sources = [_fetch_deepseek, _fetch_baidu, _fetch_so360, _fetch_bing,
+               _fetch_sogou, _fetch_ddg, _fetch_arxiv]
     collected: list[dict[str, str]] = []
     seen: set[str] = set()
     async with httpx.AsyncClient(
@@ -232,7 +260,24 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
 
 
 async def fetch_page(url: str) -> dict[str, Any]:
-    """抓取给定 URL 的正文，去除标签并截断；失败时返回错误文本而不抛异常。"""
+    """抓取给定 URL 正文；优先 DeepSeek 服务端解析，失败回退裸 HTTP 去标签。"""
+    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if key:
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                r = await client.post(
+                    DS_FETCH_URL,
+                    headers={"Authorization": f"Bearer {key}",
+                             "Content-Type": "application/json"},
+                    json={"url": url})
+                r.raise_for_status()
+                data = r.json()
+                body = (data.get("content") or "").strip()
+                if body:
+                    return {"url": url, "status": 200, "length": len(body),
+                            "content": body[:FETCH_MAX_CHARS]}
+        except (httpx.HTTPError, ValueError):
+            pass
     try:
         async with httpx.AsyncClient(
             timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
