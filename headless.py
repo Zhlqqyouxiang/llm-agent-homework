@@ -15,6 +15,7 @@ import asyncio
 import base64
 import json
 import os
+import re
 import sys
 import time
 from typing import Any, Dict, List, Tuple
@@ -74,8 +75,9 @@ def write_trace(query: str, result: Dict[str, Any]) -> str:
     now = int(time.time() * 1000)
     records: List[Dict[str, Any]] = []
     seq = 0
+    trace_text = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", query)
     records.append({"seq": seq, "turn": 1, "time": now,
-                    "role": "user", "content": query})
+                    "role": "user", "content": trace_text})
     seq += 1
     for step in result.get("trace", []):
         records.append({

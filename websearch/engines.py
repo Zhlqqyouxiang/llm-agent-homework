@@ -10,10 +10,11 @@
 
 from __future__ import annotations
 
+import base64
 import html
 import re
 import xml.etree.ElementTree as ET
-from typing import Any
+from typing import Any, Optional
 
 import httpx
 
@@ -213,3 +214,23 @@ async def fetch_page(url: str) -> dict[str, Any]:
             }
     except (httpx.HTTPError, ValueError) as exc:
         return {"url": url, "status": 0, "length": 0, "content": f"抓取失败：{exc}"}
+
+
+async def download_image(url: str, max_bytes: int = 2_000_000) -> Optional[str]:
+    """下载附件图片，返回 base64 data URL；失败、过大或非图片返回 None。"""
+    try:
+        async with httpx.AsyncClient(
+            timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
+        ) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.content
+            if not data or len(data) > max_bytes:
+                return None
+            ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
+            if not ctype.startswith("image/"):
+                return None
+            b64 = base64.b64encode(data).decode()
+            return f"data:{ctype};base64,{b64}"
+    except (httpx.HTTPError, ValueError):
+        return None

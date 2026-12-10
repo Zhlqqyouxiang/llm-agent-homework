@@ -7,14 +7,25 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
-from llm_client import DeepSeekClient, LLMError
+from llm_client import DeepSeekClient, LLMError, _debug_log
 from plugins import PluginRegistry
 from tools import ToolManager
 import websearch
+from websearch import engines
 
 OnEvent = Optional[Callable[..., Awaitable[None]]]
+
+_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+
+
+def split_prompt_images(query: str) -> tuple[str, List[str]]:
+    """拆出题面文本与 Markdown 图片链接。"""
+    urls = _IMG_RE.findall(query)
+    text = _IMG_RE.sub("", query).strip()
+    return text, urls
 
 SYSTEM_PROMPT = (
     "你是一个挂载了网页检索工具的中文对话助手，用简体中文回答。规则：\n"
@@ -85,10 +96,18 @@ class WebSearchAgent:
 
         trace: List[Dict[str, Any]] = []
 
+        text, img_urls = split_prompt_images(query)
+        image_data: List[str] = []
+        for u in img_urls:
+            data = await engines.download_image(u)
+            if data:
+                image_data.append(data)
+        _debug_log(f"attachments: images={len(image_data)} urls={len(img_urls)}")
+
         # 确定性预检索：先跑一次联网检索，把摘要并入上下文，
         # 避免模型不主动调工具时缺少外部资料可参考
         prelim = await self.tool_manager.call_tool(
-            "websearch_web_search", {"query": query, "num_results": 5})
+            "websearch_web_search", {"query": text, "num_results": 5})
         trace.append({
             "round": 0, "tool": "websearch_web_search",
             "arguments": {"query": query, "num_results": 5},
@@ -99,10 +118,18 @@ class WebSearchAgent:
         await emit("tool_result", round=0, name="websearch_web_search",
                    result=prelim)
 
+        if image_data:
+            user_content: Any = [{"type": "text", "text": text}]
+            user_content += [
+                {"type": "image_url", "image_url": {"url": d}}
+                for d in image_data
+            ]
+        else:
+            user_content = text
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "system", "content": f"检索参考资料：\n{prelim}"},
-            {"role": "user", "content": query},
+            {"role": "user", "content": user_content},
         ]
         final_content = ""
         empty_searches = 0
