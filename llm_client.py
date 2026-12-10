@@ -11,6 +11,7 @@ from __future__ import annotations
 import inspect
 import json
 import os
+import re
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
@@ -19,6 +20,37 @@ import httpx
 
 class LLMError(RuntimeError):
     """模型调用失败时抛出的可读错误。"""
+
+
+_DSML_TAG = r"[｜|]{1,2}DSML[｜|]{1,2}"
+_DSML_INVOKE_RE = re.compile(
+    rf"<{_DSML_TAG} invoke name=\"([^\"]+)\">(.*?)</{_DSML_TAG} invoke>", re.S)
+_DSML_PARAM_RE = re.compile(
+    rf"<{_DSML_TAG} parameter name=\"([^\"]+)\" string=\"(true|false)\">(.*?)</{_DSML_TAG} parameter>",
+    re.S)
+
+
+def _parse_dsml_calls(text: str) -> tuple[List[Dict[str, Any]], str]:
+    """从 DeepSeek 私有 DSML 文本解析工具调用，返回标准 tool_calls 与剥离后的旁白。"""
+    calls: List[Dict[str, Any]] = []
+    for m in _DSML_INVOKE_RE.finditer(text):
+        name, body = m.group(1), m.group(2)
+        args: Dict[str, Any] = {}
+        for pm in _DSML_PARAM_RE.finditer(body):
+            pname, is_str, val = pm.group(1), pm.group(2) == "true", pm.group(3)
+            if is_str:
+                args[pname] = val
+            else:
+                try:
+                    args[pname] = json.loads(val)
+                except json.JSONDecodeError:
+                    args[pname] = val
+        calls.append({"id": "", "type": "function",
+                      "function": {"name": name,
+                                   "arguments": json.dumps(args, ensure_ascii=False)}})
+    clean = _DSML_INVOKE_RE.sub("", text)
+    clean = re.sub(rf"</?{_DSML_TAG}[^>]*>", "", clean)
+    return calls, clean.strip()
 
 
 def _debug_log(msg: str) -> None:
@@ -137,6 +169,11 @@ class DeepSeekClient:
              "function": {"name": v["name"], "arguments": v["arguments"]}}
             for v in calls.values()
         ]
+        if not tool_calls and content_parts:
+            dsml_calls, clean = _parse_dsml_calls("".join(content_parts))
+            if dsml_calls:
+                tool_calls = dsml_calls
+                content_parts = [clean]
         if not content_parts and not tool_calls:
             _debug_log("模型返回空内容：无文本、无工具调用")
             raise LLMError("模型返回空内容（无文本、无工具调用）")
