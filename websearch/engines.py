@@ -19,6 +19,7 @@ from typing import Any, Optional
 import httpx
 
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
+BAIDU_SEARCH_URL = "https://www.baidu.com/s"
 BING_SEARCH_URL = "https://cn.bing.com/search"
 SOGOU_SEARCH_URL = "https://www.sogou.com/web"
 SO360_SEARCH_URL = "https://www.so.com/s"
@@ -39,7 +40,8 @@ _WS_RE = re.compile(r"\s+")
 
 _NOISE_TITLE = re.compile(
     r"汉语汉字|汉典|字典|汉语国学|部首|拼音|汉字的意思|汉语词语|拼音组词"
-    r"|汉语词典|国学|字的拼音"
+    r"|汉语词典|国学|字的拼音|维基词典|漢典|笔画|笔顺|字怎么写"
+    r"|汉语文字|在线词典|词语解释|组词|词典网"
 )
 
 
@@ -77,6 +79,23 @@ def _parse_ddg(payload: str) -> list[dict[str, str]]:
     for i, (url, title) in enumerate(blocks):
         snippet = _clean(snippets[i]) if i < len(snippets) else ""
         results.append({"title": _clean(title), "url": url, "summary": snippet})
+    return results
+
+
+def _parse_baidu(payload: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    for block in payload.split('result c-container'):
+        am = re.search(r'<h3[^>]*>.*?<a[^>]+href="([^"]+)"[^>]*>(.*?)</a>',
+                       block, re.S)
+        if not am:
+            continue
+        mu = re.search(r'mu="([^"]+)"', block)
+        url = mu.group(1) if mu else am.group(1)
+        sm = re.search(r'class="summary-text_[^"]*"[^>]*>(.*?)</span>',
+                       block, re.S)
+        snippet = _clean(sm.group(1)) if sm else ""
+        results.append({"title": _clean(am.group(2)),
+                        "url": url, "summary": snippet})
     return results
 
 
@@ -142,6 +161,13 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
     return results
 
 
+async def _fetch_baidu(client: httpx.AsyncClient, query: str,
+                       _n: int) -> list[dict[str, str]]:
+    resp = await client.get(BAIDU_SEARCH_URL, params={"wd": query})
+    resp.raise_for_status()
+    return _parse_baidu(resp.text)
+
+
 async def _fetch_bing(client: httpx.AsyncClient, query: str,
                       _n: int) -> list[dict[str, str]]:
     resp = await client.get(BING_SEARCH_URL, params={"q": query})
@@ -182,7 +208,7 @@ async def _fetch_arxiv(client: httpx.AsyncClient, query: str,
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     """多源聚合检索：Bing -> 搜狗 -> 360 -> DuckDuckGo -> arXiv，按链接去重。"""
     query = _normalize_query(query)
-    sources = [_fetch_bing, _fetch_sogou, _fetch_so360,
+    sources = [_fetch_baidu, _fetch_so360, _fetch_bing, _fetch_sogou,
                _fetch_ddg, _fetch_arxiv]
     collected: list[dict[str, str]] = []
     seen: set[str] = set()

@@ -31,25 +31,27 @@ SYSTEM_PROMPT = (
     "你是一个挂载了网页检索工具的中文对话助手，用简体中文回答。规则：\n"
     "1. 遇到不确定的概念、网络梗、流行语、新事物、最新事实，或需要外部资料"
     "佐证的问题，应调用 web_search 联网查证；不要因为“这是梗”就跳过检索。\n"
-    "2. 只有你自身非常确定的纯常识、基础概念，才直接作答，不必检索。\n"
-    "3. 若检索返回“未检索到相关结果”，不要再换同义词、换语种重复搜索；"
+    "2. 检索时提炼 2–4 个最核心的中文实体关键词，剔除“时间/多少/是什么/最早/"
+    "提出者/学历”等疑问与修饰成分，不要把整句提问原样作为搜索词；优先用中文关键词。\n"
+    "3. 只有你自身非常确定的纯常识、基础概念，才直接作答，不必检索。\n"
+    "4. 若检索返回“未检索到相关结果”，不要再换同义词、换语种重复搜索；"
     "直接作答，并注明该结论基于已有知识、未检索到公开来源。\n"
-    "4. 解释网络梗时，先给出通行含义（指向具体出处、人物、事件或作品内对象），"
+    "5. 解释网络梗时，先给出通行含义（指向具体出处、人物、事件或作品内对象），"
     "再讲常见用法；不要靠字面拆词、谐音联想去推测一个并不存在的含义。"
     "若问题已点名某个游戏、圈层，且该梗在这个语境下有固定指向（如某英雄、"
     "某选手），应落到该具体对象上；只有梗本身与该语境无关时，才不要被平台名"
     "强行带偏。\n"
-    "5. 如果你对某个小众、抽象梗的通行含义没有把握，必须明确说明“不确定，"
+    "6. 如果你对某个小众、抽象梗的通行含义没有把握，必须明确说明“不确定，"
     "可能有多种说法”，不得把推测写成确定定义，更不要把字面联想当作梗的本义。\n"
-    "6. 工具返回后，优先基于已有检索/抓取结果综合作答；除非确实缺少关键事实，"
+    "7. 工具返回后，优先基于已有检索/抓取结果综合作答；除非确实缺少关键事实，"
     "不要再换词检索或抓取更多页面。\n"
-    "7. 回答前先核对给定的检索参考资料；资料与问题相关时，据此组织答案，"
+    "8. 回答前先核对给定的检索参考资料；资料与问题相关时，据此组织答案，"
     "不要忽略已有资料。\n"
-    "8. 若检索结果与问题无关，不要用记忆中相近的其他人物、选手或梗强行"
+    "9. 若检索结果与问题无关，不要用记忆中相近的其他人物、选手或梗强行"
     "对应顶替；没有可靠依据就明确说明不确定，不要把另一个相近梗写成答案。\n"
-    "9. 作答时须披露信息来源：若参考了联网检索资料，在答案末尾标注"
+    "10. 作答时须披露信息来源：若参考了联网检索资料，在答案末尾标注"
     "「信息来源：联网网页检索」；若仅凭自身知识作答，注明「基于自身知识，未联网检索」。\n"
-    "10. 回答简洁有条理。"
+    "11. 回答简洁有条理。"
 )
 
 
@@ -143,11 +145,19 @@ class WebSearchAgent:
             tools = None if (empty_searches >= 2 or
                              tool_call_total >= max_tool_calls) else self._tools_schema
             round_parts: List[str] = []
-            message = await self.llm.astream(
-                messages,
-                tools=tools,
-                on_delta=lambda text: round_parts.append(text),
-            )
+            try:
+                message = await self.llm.astream(
+                    messages,
+                    tools=tools,
+                    on_delta=lambda text: round_parts.append(text),
+                )
+            except LLMError as exc:
+                _debug_log(f"round {round_no} 模型调用异常：{exc}")
+                empty_searches += 1
+                if round_no >= self.MAX_ROUNDS:
+                    final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
+                    break
+                continue
             messages.append(message)
             content = message.get("content") or ""
             tool_calls = message.get("tool_calls") or []
@@ -157,10 +167,11 @@ class WebSearchAgent:
                 await emit("answer_delta", text=content)
                 break
 
-            # 工具已耗尽，模型仍要求调用：不再执行，直接以现有资料作答
+            # 工具已耗尽，模型仍要求调用：不再执行，留待循环后纯作答
             if tools is None:
-                final_content = content or "未检索到可靠的公开资料，无法确认该问题的答案。"
-                await emit("answer_delta", text=final_content)
+                if content.strip():
+                    final_content = content
+                    await emit("answer_delta", text=content)
                 break
 
             # 工具轮里模型先说的过渡/判断文字，归类为决策旁白（思考过程）披露
@@ -197,6 +208,17 @@ class WebSearchAgent:
                 })
         else:
             final_content = "已达到最大工具调用轮数，仍未得到最终回复。"
+
+        if not final_content:
+            try:
+                msg = await self.llm.astream(
+                    messages, tools=None, on_delta=lambda t: None)
+                final_content = msg.get("content") or ""
+            except LLMError as exc:
+                _debug_log(f"收尾作答异常：{exc}")
+            if not final_content:
+                final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
+            await emit("answer_delta", text=final_content)
 
         n_search = sum(1 for s in trace if s["tool"] == "websearch_web_search")
         n_fetch = sum(1 for s in trace if s["tool"] == "websearch_fetch_page")

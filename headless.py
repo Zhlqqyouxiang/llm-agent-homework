@@ -136,7 +136,12 @@ async def main() -> int:
     agent = WebSearchAgent(llm, tool_manager, registry)
     await agent.prepare()
 
-    result = await agent.run(query)
+    try:
+        result = await agent.run(query)
+    except Exception as exc:
+        _debug(f"agent 运行异常：{exc}")
+        result = {"reply": "模型调用未能取得有效回复，无法确认该问题的答案。",
+                  "trace": [], "disclosure": ""}
     _save_answer(query, result)
     trace_path = write_trace(query, result)
 
