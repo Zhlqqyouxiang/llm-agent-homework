@@ -19,6 +19,14 @@ from websearch import engines
 OnEvent = Optional[Callable[..., Awaitable[None]]]
 
 _IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+_COUNT_Q = re.compile(r"多少个问题|回答多少|共计回答|回答总数|回答了多少|回答数量")
+
+
+def _strip_unverified_counts(text: str, answer: str) -> str:
+    """个人动态计数类问题且无官方来源时，不采用第三方计数，只给无统计结论。"""
+    if not _COUNT_Q.search(text):
+        return answer
+    return "公开渠道没有该问题的确切统计数据，无法给出总数。"
 
 
 def split_prompt_images(query: str) -> tuple[str, List[str]]:
@@ -224,6 +232,10 @@ class WebSearchAgent:
             if not final_content:
                 final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
             await emit("answer_delta", text=final_content)
+
+        final_content = _strip_unverified_counts(text, final_content)
+        if not final_content:
+            final_content = "公开渠道没有确切统计数据，无法给出总数。"
 
         n_search = sum(1 for s in trace if s["tool"] == "websearch_web_search")
         n_fetch = sum(1 for s in trace if s["tool"] == "websearch_fetch_page")
