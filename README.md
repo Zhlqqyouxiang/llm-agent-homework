@@ -82,19 +82,21 @@ python3 main.py
 
 ## Headless 跑分（harness-bench）
 
-`headless.py` 是非交互入口，供 Runner 在 `--` 后接入：
+`headless.py` 是非交互入口，对接 Runner 协议。Runner 在独立临时目录启动，固定传参：
 
-```bash
-python3 headless.py "题目"          # 命令行传题
-echo "题目" | python3 headless.py   # stdin 传题
-HARNESS_JSON=1 python3 headless.py "题目"   # 输出 JSON：reply / trace / disclosure
+```
+<prog> --baseurl <模型地址> --key <临时凭据> prompt "<题目>"
 ```
 
-题目优先取命令行参数，无参数时读 stdin；轨迹同时写入当前目录 `harness_trace.json`。
+- `--baseurl` / `--key`：平台本题的模型服务地址与临时凭据（Bearer），优先于本地 `.env`；
+- `prompt`：固定子命令，其后一个字符串即题目；
+- 成功后 stdout 用 `<hb_result>` 包住 JSON：`{"answer", "outputs", "trace"}`，
+  其中 `trace` 为轨迹文件 `harness_trace.jsonl` 的绝对路径；退出码 0。
+
 Runner 侧命令形如：
 
 ```bash
-harness-bench run --data-id websearch-bench@v1 -- python3 headless.py
+harness-bench run --data-id websearch-bench@v1 -- /home/zzz/Desktop/LLM/llm-agent-homework/headless.py
 ```
 
 ## 离线测试（无需 Key、无需联网）

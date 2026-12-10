@@ -1,13 +1,12 @@
-"""Headless 跑分入口：供 harness-bench 在非交互模式下调用。
+#!/usr/bin/env python3
+"""Headless 跑分入口，对接 harness-bench 协议。
 
-用法（Runner 在 `--` 后接入本程序）：
-    python3 headless.py "题目"
-    echo "题目" | python3 headless.py
+Runner 在独立临时目录启动，固定参数：
+    <prog> --baseurl <模型地址> --key <临时凭据> prompt "<题目>"
 
-题目优先取命令行参数；无参数时从 stdin 读取一行。
-默认把最终答案输出到 stdout；设置环境变量 ``HARNESS_JSON=1`` 时
-输出 ``{"reply", "trace", "disclosure"}`` JSON。轨迹同时写入当前目录
-``harness_trace.json`` 作为产物留存。
+stdout 用 <hb_result> 包住最终 JSON：
+    {"answer": str, "outputs": [{"path", "content"}], "trace": "<绝对路径>"}
+轨迹写入当前目录 harness_trace.jsonl，成功以退出码 0 退出。
 """
 
 from __future__ import annotations
@@ -16,42 +15,93 @@ import asyncio
 import json
 import os
 import sys
-from datetime import datetime
+import time
+from typing import Any, Dict, List, Tuple
 
 from dotenv import load_dotenv
 
 from agent import WebSearchAgent
-from llm_client import LLMError
+from llm_client import DeepSeekClient, LLMError
+from plugins import PluginRegistry
+from tools import ToolManager
+import websearch
 
 
-def _read_query() -> str:
-    if len(sys.argv) > 1:
-        return " ".join(sys.argv[1:]).strip()
-    return sys.stdin.read().strip()
+def parse_args(argv: List[str]) -> Tuple[str, str, str]:
+    baseurl = key = ""
+    prompt = ""
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg == "--baseurl" and i + 1 < len(argv):
+            baseurl = argv[i + 1]
+            i += 2
+        elif arg == "--key" and i + 1 < len(argv):
+            key = argv[i + 1]
+            i += 2
+        elif arg == "prompt":
+            prompt = " ".join(argv[i + 1:])
+            i = len(argv)
+        else:
+            i += 1
+    return baseurl, key, prompt
+
+
+def write_trace(query: str, result: Dict[str, Any]) -> str:
+    now = int(time.time() * 1000)
+    records: List[Dict[str, Any]] = []
+    seq = 0
+    records.append({"seq": seq, "turn": 1, "time": now,
+                    "role": "user", "content": query})
+    seq += 1
+    for step in result.get("trace", []):
+        records.append({
+            "seq": seq, "turn": 1, "time": now, "role": "tool",
+            "name": step["tool"], "arguments": step["arguments"],
+            "result": step["result"],
+        })
+        seq += 1
+    records.append({"seq": seq, "turn": 1, "time": now,
+                    "role": "assistant", "content": result["reply"]})
+    trace_path = os.path.join(os.getcwd(), "harness_trace.jsonl")
+    with open(trace_path, "w", encoding="utf-8") as f:
+        for rec in records:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    return os.path.abspath(trace_path)
 
 
 async def main() -> int:
     load_dotenv()
-    query = _read_query()
+    baseurl, key, query = parse_args(sys.argv[1:])
     if not query:
-        print("错误：未收到题目（可用命令行参数或 stdin 传入）", file=sys.stderr)
+        print("错误：未收到 prompt 题目", file=sys.stderr)
+        return 1
+    if not baseurl or not key:
+        print("错误：缺少 --baseurl 或 --key", file=sys.stderr)
         return 1
 
-    agent = WebSearchAgent.build()
+    model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    llm = DeepSeekClient(api_key=key, base_url=baseurl, model=model)
+
+    tool_manager = ToolManager(config=None)
+    registry = PluginRegistry()
+    manifest = registry.discover(websearch.PLUGIN_DIR)
+    for cls in registry.load_tool_classes(manifest):
+        tool_manager.register_tool(cls(config=None))
+    agent = WebSearchAgent(llm, tool_manager, registry)
     await agent.prepare()
+
     result = await agent.run(query)
+    trace_path = write_trace(query, result)
 
-    trace_path = os.path.join(os.getcwd(), "harness_trace.json")
-    with open(trace_path, "w", encoding="utf-8") as f:
-        json.dump(
-            {"time": datetime.now().isoformat(timespec="seconds"),
-             "query": query, "result": result},
-            f, ensure_ascii=False, indent=2)
-
-    if os.getenv("HARNESS_JSON") == "1":
-        print(json.dumps(result, ensure_ascii=False))
-    else:
-        print(result["reply"])
+    payload = {
+        "answer": result["reply"],
+        "outputs": [],
+        "trace": trace_path,
+    }
+    print("<hb_result>")
+    print(json.dumps(payload, ensure_ascii=False))
+    print("</hb_result>")
     return 0
 
 
