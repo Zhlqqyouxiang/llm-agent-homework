@@ -23,6 +23,24 @@ _COUNT_Q = re.compile(r"多少个问题|回答多少|共计回答|回答总数|�
 _ZHIHU_PEOPLE_RE = re.compile(r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
 _ZHIHU_COUNT_RE = re.compile(r"知乎用户 .*?回答 (\d+) 个")
 _COUNT_NUM = re.compile(r"\d[\d,]*")
+_ARGS_OBJ_RE = re.compile(r"\{[^{}]*\}")
+
+
+def _parse_arguments(raw_args: Any) -> Dict[str, Any]:
+    if isinstance(raw_args, dict):
+        return raw_args
+    if not isinstance(raw_args, str) or not raw_args.strip():
+        return {}
+    try:
+        return json.loads(raw_args)
+    except json.JSONDecodeError:
+        merged: Dict[str, Any] = {}
+        for m in _ARGS_OBJ_RE.finditer(raw_args):
+            try:
+                merged.update(json.loads(m.group(0)))
+            except json.JSONDecodeError:
+                continue
+        return merged
 
 
 def _auth_count(*blobs: str) -> Optional[int]:
@@ -242,16 +260,7 @@ class WebSearchAgent:
                 tool_call_total += 1
                 fn = call["function"]
                 name = fn["name"]
-                raw_args = fn.get("arguments")
-                if isinstance(raw_args, dict):
-                    arguments = raw_args
-                elif isinstance(raw_args, str) and raw_args.strip():
-                    try:
-                        arguments = json.loads(raw_args)
-                    except json.JSONDecodeError:
-                        arguments = {}
-                else:
-                    arguments = {}
+                arguments = _parse_arguments(fn.get("arguments"))
 
                 await emit("tool_call", round=round_no, name=name,
                            arguments=arguments)
