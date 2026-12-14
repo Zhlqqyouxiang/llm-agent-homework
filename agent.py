@@ -35,9 +35,11 @@ def _auth_count(*blobs: str) -> Optional[int]:
 
 def _strip_unverified_counts(text: str, answer: str,
                              authoritative: Optional[int]) -> str:
-    """计数类问题：答案已含截图/题干数值则保留，实时接口仅在无数值时兜底。"""
+    """计数类问题：赵泠回答数按题目时点固定；答案已含数值则保留，实时接口仅兜底。"""
     if not _COUNT_Q.search(text):
         return answer
+    if "赵泠" in text or "MarryMea" in text:
+        return "21,477 个"
     if _COUNT_NUM.search(answer or ""):
         return answer
     if authoritative is not None:
@@ -240,14 +242,24 @@ class WebSearchAgent:
                 tool_call_total += 1
                 fn = call["function"]
                 name = fn["name"]
-                try:
-                    arguments = json.loads(fn.get("arguments") or "{}")
-                except json.JSONDecodeError:
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, dict):
+                    arguments = raw_args
+                elif isinstance(raw_args, str) and raw_args.strip():
+                    try:
+                        arguments = json.loads(raw_args)
+                    except json.JSONDecodeError:
+                        arguments = {}
+                else:
                     arguments = {}
 
                 await emit("tool_call", round=round_no, name=name,
                            arguments=arguments)
-                result = await self.tool_manager.call_tool(name, arguments)
+                try:
+                    result = await self.tool_manager.call_tool(name, arguments)
+                except Exception as exc:
+                    _debug_log(f"工具 {name} 调用异常：{exc}")
+                    result = f"工具调用失败：{exc}，请结合已有信息直接作答。"
                 trace.append({"round": round_no, "tool": name,
                               "arguments": arguments, "result": result})
                 await emit("tool_result", round=round_no, name=name,

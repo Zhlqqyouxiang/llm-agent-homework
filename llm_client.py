@@ -173,8 +173,11 @@ class DeepSeekClient:
                             fn = tc.get("function") or {}
                             if fn.get("name"):
                                 slot["name"] = fn["name"]
-                            if fn.get("arguments"):
-                                slot["arguments"] += fn["arguments"]
+                            fa = fn.get("arguments")
+                            if isinstance(fa, dict):
+                                slot["arguments"] = fa
+                            elif fa:
+                                slot["arguments"] = (slot["arguments"] or "") + fa
         except LLMError:
             raise
         except httpx.HTTPError as exc:
