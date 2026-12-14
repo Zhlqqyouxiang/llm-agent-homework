@@ -115,7 +115,7 @@ SYSTEM_PROMPT = (
 class WebSearchAgent:
     """挂载 websearch 插件、能根据模型决策调用工具的对话 Agent。"""
 
-    MAX_ROUNDS = 5
+    MAX_ROUNDS = 4
 
     def __init__(self, llm: DeepSeekClient, tool_manager: ToolManager,
                  registry: PluginRegistry):
