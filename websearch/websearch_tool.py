@@ -72,8 +72,12 @@ class WebSearchTool(ToolBase):
                         tool_args: dict) -> str:
         return await getattr(self, tool_name)(**(tool_args or {}))
 
-    async def web_search(self, query: str,
-                         num_results: Optional[int] = 5) -> str:
+    async def web_search(self, query: Optional[str] = None,
+                         keyword: Optional[str] = None,
+                         num_results: Optional[int] = 5, **_kw: Any) -> str:
+        query = (query or keyword or "").strip()
+        if not query:
+            return "工具调用缺少检索关键词 query，请补充搜索词后再试。"
         results: List[Dict[str, str]] = await engines.search_web(
             query, num_results=int(num_results or 5))
         if not results:
@@ -86,7 +90,11 @@ class WebSearchTool(ToolBase):
             )
         return "\n".join(lines)
 
-    async def fetch_page(self, url: str) -> str:
+    async def fetch_page(self, url: Optional[str] = None,
+                         link: Optional[str] = None, **_kw: Any) -> str:
+        url = (url or link or "").strip()
+        if not url:
+            return "工具调用缺少页面 URL，请补充链接后再试。"
         page = await engines.fetch_page(url)
         return (
             f"URL：{page['url']}\n状态码：{page['status']}\n"
