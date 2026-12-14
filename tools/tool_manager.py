@@ -58,12 +58,19 @@ class ToolManager:
         return result
 
     async def call_tool(self, name: str, arguments: Dict[str, Any]) -> str:
-        """按函数名分发调用，返回工具文本结果。兼容旧的 ``server:tool`` 写法。"""
+        """按函数名分发调用，返回工具文本结果。兼容短名与 ``server:tool`` 写法。"""
         if ":" in name:
             server, tool_name = name.split(":", 1)
             name = self._legal_name(server, tool_name)
-        if name not in self._index:
+        key = name
+        if key not in self._index:
+            short = name.split("_")[-1]
+            for legal in self._index:
+                if legal == short or legal.endswith("_" + short):
+                    key = legal
+                    break
+        if key not in self._index:
             return f"错误：未知工具 {name}"
-        tool, server_name, tool_name, _schema = self._index[name]
+        tool, server_name, tool_name, _schema = self._index[key]
         return await tool.call_tool(server_name, tool_name=tool_name,
                                     tool_args=arguments or {})

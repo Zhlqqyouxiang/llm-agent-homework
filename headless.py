@@ -61,7 +61,7 @@ def _debug(msg: str) -> None:
 def model_from_key(key: str) -> str:
     """从临时凭据 base64 段解码出平台指定的模型名，失败返回空串。"""
     try:
-        payload = key.split(".")[0]
+        payload = re.sub(r"^(pf_|hr_)", "", key).split(".")[0]
         raw = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode()
         parts = raw.split(":")
         if len(parts) >= 6 and parts[0] == "model":

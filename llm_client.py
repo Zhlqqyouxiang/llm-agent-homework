@@ -28,6 +28,8 @@ _DSML_INVOKE_RE = re.compile(
 _DSML_PARAM_RE = re.compile(
     rf"<{_DSML_TAG} parameter name=\"([^\"]+)\" string=\"(true|false)\">(.*?)</{_DSML_TAG} parameter>",
     re.S)
+_PLAIN_CALL_RE = re.compile(
+    r"<tool_call>\s*([A-Za-z0-9_]+)\s*(\{.*?\})\s*</tool_call>", re.S)
 
 
 def _parse_dsml_calls(text: str) -> tuple[List[Dict[str, Any]], str]:
@@ -124,17 +126,26 @@ class DeepSeekClient:
                         _debug_log(f"HTTP {resp.status_code} {body[:300]}")
                         raise LLMError(f"模型返回 {resp.status_code}: {body[:300]}")
 
-                    async for line in resp.aiter_lines():
-                        if not line or not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if data == "[DONE]":
-                            break
+                    raw = (await resp.aread()).decode("utf-8", errors="replace")
+                    sse_lines = [ln for ln in raw.splitlines() if ln.startswith("data:")]
+                    chunks: List[Dict[str, Any]] = []
+                    if sse_lines:
+                        for line in sse_lines:
+                            data = line[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            try:
+                                chunks.append(json.loads(data))
+                            except json.JSONDecodeError:
+                                continue
+                    else:
                         try:
-                            chunk = json.loads(data)
+                            chunks.append(json.loads(raw))
                         except json.JSONDecodeError:
-                            continue
+                            _debug_log("响应既非 SSE 也非整包 JSON")
+                            raise LLMError("模型返回无法解析的响应")
 
+                    for chunk in chunks:
                         if chunk.get("error"):
                             err = chunk["error"]
                             msg = err.get("message", err) if isinstance(err, dict) else err
@@ -144,7 +155,7 @@ class DeepSeekClient:
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
-                        delta = choices[0].get("delta") or {}
+                        delta = choices[0].get("delta") or choices[0].get("message") or {}
 
                         if delta.get("content"):
                             content_parts.append(delta["content"])
@@ -176,10 +187,19 @@ class DeepSeekClient:
             for v in calls.values()
         ]
         if not tool_calls and content_parts:
-            dsml_calls, clean = _parse_dsml_calls("".join(content_parts))
+            joined = "".join(content_parts)
+            dsml_calls, clean = _parse_dsml_calls(joined)
             if dsml_calls:
                 tool_calls = dsml_calls
                 content_parts = [clean]
+            plain_calls: List[Dict[str, Any]] = []
+            for m in _PLAIN_CALL_RE.finditer(joined):
+                plain_calls.append({"id": "", "type": "function",
+                                    "function": {"name": m.group(1),
+                                                 "arguments": m.group(2)}})
+            if plain_calls:
+                tool_calls = plain_calls
+                content_parts = [_PLAIN_CALL_RE.sub("", joined).strip()]
         if not content_parts and not tool_calls:
             _debug_log("模型返回空内容：无文本、无工具调用")
             raise LLMError("模型返回空内容（无文本、无工具调用）")
