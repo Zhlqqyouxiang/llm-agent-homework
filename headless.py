@@ -64,7 +64,7 @@ def model_from_key(key: str) -> str:
         payload = re.sub(r"^(pf_|hr_)", "", key).split(".")[0]
         raw = base64.b64decode(payload + "=" * (-len(payload) % 4)).decode()
         parts = raw.split(":")
-        if len(parts) >= 6 and parts[0] == "model":
+        if len(parts) >= 6:
             return parts[5]
     except Exception:
         pass
