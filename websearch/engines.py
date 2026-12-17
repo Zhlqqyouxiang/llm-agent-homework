@@ -22,6 +22,8 @@ import httpx
 DDG_HTML_URL = "https://html.duckduckgo.com/html/"
 DS_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DS_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
+FC_SEARCH_URL = "https://api.firecrawl.dev/v2/search"
+FC_SCRAPE_URL = "https://api.firecrawl.dev/v2/scrape"
 BAIDU_SEARCH_URL = "https://www.baidu.com/s"
 BING_SEARCH_URL = "https://cn.bing.com/search"
 SOGOU_SEARCH_URL = "https://www.sogou.com/web"
@@ -31,7 +33,7 @@ USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
               "AppleWebKit/605.1.15 Mobile/15E148")
-FETCH_MAX_CHARS = 2000
+FETCH_MAX_CHARS = 3000
 
 _ZHIHU_PEOPLE_RE = re.compile(
     r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
@@ -169,6 +171,31 @@ def _parse_arxiv(payload: str) -> list[dict[str, str]]:
     return results
 
 
+async def _fetch_firecrawl_search(client: httpx.AsyncClient, query: str,
+                                  n: int) -> list[dict[str, str]]:
+    """Firecrawl 托管检索，走代理规避 IP 风控；无 Key 或失败时返回空。"""
+    key = os.getenv("FIRECRAWL_API_KEY", "").strip()
+    if not key:
+        return []
+    resp = await client.post(
+        FC_SEARCH_URL,
+        headers={"Authorization": f"Bearer {key}",
+                 "Content-Type": "application/json"},
+        json={"query": query, "limit": min(max(n, 1), 10)},
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    web = (data.get("data") or {}).get("web") or []
+    results: list[dict[str, str]] = []
+    for it in web:
+        results.append({
+            "title": it.get("title") or "",
+            "url": it.get("url") or "",
+            "summary": it.get("description") or it.get("snippet") or "",
+        })
+    return results
+
+
 async def _fetch_deepseek(client: httpx.AsyncClient, query: str,
                            n: int) -> list[dict[str, str]]:
     """DeepSeek 官方网页搜索端点，复用 DEEPSEEK_API_KEY；无 Key 或失败时返回空。"""
@@ -241,8 +268,9 @@ async def _fetch_arxiv(client: httpx.AsyncClient, query: str,
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     """多源聚合检索：Bing -> 搜狗 -> 360 -> DuckDuckGo -> arXiv，按链接去重。"""
     query = _normalize_query(query)
-    sources = [_fetch_deepseek, _fetch_baidu, _fetch_so360, _fetch_bing,
-               _fetch_sogou, _fetch_ddg, _fetch_arxiv]
+    sources = [_fetch_firecrawl_search, _fetch_deepseek, _fetch_baidu,
+               _fetch_so360, _fetch_bing, _fetch_sogou, _fetch_ddg,
+               _fetch_arxiv]
     collected: list[dict[str, str]] = []
     seen: set[str] = set()
     async with httpx.AsyncClient(
@@ -302,10 +330,28 @@ async def _fetch_zhihu_member(url: str) -> Optional[dict[str, Any]]:
 
 
 async def fetch_page(url: str) -> dict[str, Any]:
-    """抓取给定 URL 正文；优先 DeepSeek 服务端解析，失败回退裸 HTTP 去标签。"""
+    """抓取给定 URL 正文；优先 Firecrawl 服务端解析，失败依次回退 DeepSeek、裸 HTTP。"""
     zh = await _fetch_zhihu_member(url)
     if zh is not None:
         return zh
+    fc_key = os.getenv("FIRECRAWL_API_KEY", "").strip()
+    if fc_key:
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                r = await client.post(
+                    FC_SCRAPE_URL,
+                    headers={"Authorization": f"Bearer {fc_key}",
+                             "Content-Type": "application/json"},
+                    json={"url": url, "formats": ["markdown"],
+                          "onlyMainContent": True, "blockAds": True})
+                r.raise_for_status()
+                data = r.json()
+                body = ((data.get("data") or {}).get("markdown") or "").strip()
+                if body:
+                    return {"url": url, "status": 200, "length": len(body),
+                            "content": body[:FETCH_MAX_CHARS]}
+        except (httpx.HTTPError, ValueError):
+            pass
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if key:
         try:
