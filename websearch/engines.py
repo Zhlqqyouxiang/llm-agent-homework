@@ -22,9 +22,28 @@ _ZHIHU_PEOPLE_RE = re.compile(r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
 
 _COMMON_HEADERS = {
     "User-Agent": USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+    "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "none",
+    "Sec-Fetch-User": "?1",
+}
+
+_MOBILE_HEADERS = {
+    "User-Agent": MOBILE_UA,
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "zh-CN,zh;q=0.9",
+    "Upgrade-Insecure-Requests": "1",
 }
+
+_WALL_URL_RE = re.compile(
+    r"visitor\.passport|passport\.weibo|/signin|/login|/passport|/auth/", re.I)
+_WALL_TEXT_RE = re.compile(
+    r"扫码登录|账号登录|手机号登录|滑块验证|安全验证|captcha|passport\.visitor|"
+    r"请登录后查看|登录即可查看|Sina Visitor System|window\.use_fp|"
+    r"verify-?wall|登录墙|var glb", re.I)
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -57,6 +76,12 @@ _NAV_LINK_RE = re.compile(r"^\s*-?\s*\[[^\]]+\]\(https?://[^)]+\)\s*$")
 def _strip_nav(body: str) -> str:
     kept = [ln for ln in body.splitlines() if not _NAV_LINK_RE.match(ln)]
     return "\n".join(kept)
+
+
+def _is_login_wall(url: str, text: str) -> bool:
+    if _WALL_URL_RE.search(url or ""):
+        return True
+    return bool(_WALL_TEXT_RE.search(text[:800]))
 
 
 def _extract_images(body: str) -> list[str]:
@@ -189,22 +214,35 @@ async def fetch_page(url: str) -> dict[str, Any]:
                             "images": _extract_images(body)}
         except (httpx.HTTPError, ValueError):
             pass
-    try:
-        async with httpx.AsyncClient(
-            timeout=8.0, headers=_COMMON_HEADERS, follow_redirects=True
-        ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            charset = resp.encoding or "utf-8"
-            text = resp.content.decode(charset, errors="replace")
-            body = _clean(text)
-            return {"url": str(resp.url), "status": resp.status_code,
-                    "length": len(body),
-                    "content": body[:FETCH_MAX_CHARS],
-                    "images": _extract_images(text)}
-    except (httpx.HTTPError, ValueError) as exc:
+    text = ""
+    final_url = url
+    status = 0
+    last_exc: Optional[Exception] = None
+    for hdrs in (_COMMON_HEADERS, _MOBILE_HEADERS):
+        try:
+            async with httpx.AsyncClient(
+                timeout=8.0, headers=hdrs, follow_redirects=True
+            ) as client:
+                resp = await client.get(url)
+                resp.raise_for_status()
+                charset = resp.encoding or "utf-8"
+                text = resp.content.decode(charset, errors="replace")
+                final_url = str(resp.url)
+                status = resp.status_code
+                if not _is_login_wall(final_url, text):
+                    break
+        except (httpx.HTTPError, ValueError) as exc:
+            last_exc = exc
+            continue
+    if not text:
         return {"url": url, "status": 0, "length": 0,
-                "content": f"抓取失败：{exc}"}
+                "content": f"抓取失败：{last_exc}"}
+    if _is_login_wall(final_url, text):
+        return {"url": final_url, "status": status, "length": 0,
+                "content": "登录墙/风控拦截，未取到正文。", "images": []}
+    body = _clean(text)
+    return {"url": final_url, "status": status, "length": len(body),
+            "content": body[:FETCH_MAX_CHARS], "images": _extract_images(text)}
 
 
 async def download_image(url: str, max_bytes: int = 1_000_000,
