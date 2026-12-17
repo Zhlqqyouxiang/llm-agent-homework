@@ -51,8 +51,8 @@ _WS_RE = re.compile(r"\s+")
 _PAGE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _PAGE_SRC_RE = re.compile(r'src=["\']([^"\']+)["\']')
 _IMG_NOISE = re.compile(
-    r"avatar|logo|icon|emoji|crop\.0\.0\.536|default|placeholder|loading|"
-    r"spacer|blank", re.I)
+    r"avatar|logo|icon|emoji|crop\.0\.0\.\d+\.\d+|default|placeholder|"
+    r"loading|spacer|blank", re.I)
 
 _NOISE_TITLE = re.compile(
     r"汉语汉字|汉典|字典|汉语国学|部首|拼音|汉字的意思|汉语词语|拼音组词"
@@ -417,19 +417,24 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
         headers["Referer"] = referer
     elif "sinaimg.cn" in url:
         headers["Referer"] = "https://www.sina.cn/"
-    try:
-        async with httpx.AsyncClient(
-            timeout=10.0, headers=headers, follow_redirects=True
-        ) as client:
-            resp = await client.get(url)
-            resp.raise_for_status()
-            data = resp.content
-            if not data or len(data) > max_bytes:
-                return None
-            ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
-            if not ctype.startswith("image/"):
-                return None
-            b64 = base64.b64encode(data).decode()
-            return f"data:{ctype};base64,{b64}"
-    except (httpx.HTTPError, ValueError):
-        return None
+    candidates = [url]
+    if "sinaimg.cn" in url and "/middle/" in url:
+        candidates.insert(0, url.replace("/middle/", "/large/"))
+    for img_url in candidates:
+        try:
+            async with httpx.AsyncClient(
+                timeout=10.0, headers=headers, follow_redirects=True
+            ) as client:
+                resp = await client.get(img_url)
+                resp.raise_for_status()
+                data = resp.content
+                if not data or len(data) > max_bytes:
+                    continue
+                ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
+                if not ctype.startswith("image/"):
+                    continue
+                b64 = base64.b64encode(data).decode()
+                return f"data:{ctype};base64,{b64}"
+        except (httpx.HTTPError, ValueError):
+            continue
+    return None

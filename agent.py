@@ -28,8 +28,24 @@ _WEB_IMG_RE = re.compile(
 
 
 def _unwrap(obj: Dict[str, Any]) -> Dict[str, Any]:
-    if set(obj.keys()) == {"arguments"} and isinstance(obj["arguments"], dict):
-        return obj["arguments"]
+    inner = obj.get("arguments")
+    if isinstance(inner, dict):
+        merged: Dict[str, Any] = dict(inner)
+        for k, v in obj.items():
+            if k != "arguments":
+                merged.setdefault(k, v)
+        return merged
+    if isinstance(inner, str) and inner.strip():
+        try:
+            parsed = json.loads(inner)
+            if isinstance(parsed, dict):
+                merged = dict(parsed)
+                for k, v in obj.items():
+                    if k != "arguments":
+                        merged.setdefault(k, v)
+                return merged
+        except json.JSONDecodeError:
+            pass
     return obj
 
 
@@ -101,7 +117,9 @@ SYSTEM_PROMPT = (
     "调用 fetch_page 读取正文，金额、编号、日期、计数等关键数值以详情页正文为准；"
     "读完正文后再综合作答，不再反复抓取无关页面。\n"
     "7.1 若关键信息（昵称、名单、数值、图表、日期）出现在页面配图中，"
-    "应识别该配图并据图提取答案；不得仅凭网页文字缺失就称“信息在图里”而放弃作答。\n"
+    "应识别该配图并据图提取答案；不得仅凭网页文字缺失就称“信息在图里”而放弃作答。"
+    "昵称、数字须逐字辨认，按图中实际字符抄录，不得臆造形近字；看不清的字符"
+    "要标注存疑，不要凭字形猜测补全；榜单类问题以左侧名次编号为准取第一名。\n"
     "8. 回答前先核对给定的检索参考资料；资料与问题相关时，据此组织答案，"
     "不要忽略已有资料。\n"
     "9. 若检索结果与问题无关，不要用记忆中相近的其他人物、选手或梗强行"
@@ -297,11 +315,16 @@ class WebSearchAgent:
         if not final_content:
             ref = "\n".join(str(s.get("result", ""))[:500]
                             for s in trace if s.get("result"))
-            closing = list(messages)
+            closing: List[Dict[str, Any]] = [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": user_content},
+            ]
             if ref:
                 closing.append({"role": "system",
                     "content": f"已有检索资料：\n{ref}\n"
-                               "请基于以上资料直接给出最终结论，不要再调用工具。"})
+                               "请基于以上资料直接给出最终结论；若资料不完整，"
+                               "也要结合已有片段和常识给出明确推断并说明依据，"
+                               "不得只写“资料不足”类空话，不要再调用工具。"})
             if web_images:
                 closing.append({"role": "user", "content": [
                     {"type": "text", "text": "以上配图中的昵称、数值或图表，"
@@ -319,7 +342,11 @@ class WebSearchAgent:
                 except LLMError as exc:
                     _debug_log(f"收尾作答异常（第{attempt + 1}次）：{exc}")
             if not final_content:
-                final_content = "现有公开资料不足，以下为基于已有信息的综合判断。"
+                if ref.strip():
+                    final_content = "根据已检索到的公开资料整理如下：\n" + ref[:800]
+                else:
+                    final_content = "公开渠道未检索到可核实的直接信息，" \
+                                     "现有资料不足以给出确切结论。"
             await emit("answer_delta", text=final_content)
 
         trace_blob = " ".join(str(s.get("result", "")) for s in trace)
