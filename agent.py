@@ -293,7 +293,7 @@ class WebSearchAgent:
                 _debug_log(f"tool[round {round_no}] {name} args="
                            f"{str(arguments)[:120]} result={str(result)[:200]!r}")
                 for img in _WEB_IMG_RE.findall(result):
-                    if len(web_images) >= 6:
+                    if len(web_images) >= 3:
                         break
                     ref_url = arguments.get("url")
                     data = await engines.download_image(img, referer=ref_url)

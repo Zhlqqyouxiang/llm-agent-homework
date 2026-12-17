@@ -111,7 +111,7 @@ class DeepSeekClient:
         _debug_log(f"POST {endpoint} model={self.model}")
 
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=20.0) as client:
                 async with client.stream(
                     "POST",
                     endpoint,

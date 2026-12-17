@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import html
 import os
@@ -299,28 +300,34 @@ async def _fetch_arxiv(client: httpx.AsyncClient, query: str,
 
 
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
-    """多源聚合检索：DeepSeek -> Firecrawl -> 国内源 -> DDG -> arXiv，跨源去重。"""
+    """多源并行聚合检索：DeepSeek -> Firecrawl -> 国内源 -> DDG -> arXiv，跨源去重。"""
     query = _normalize_query(query)
     sources = [_fetch_deepseek, _fetch_firecrawl_search, _fetch_baidu,
                _fetch_so360, _fetch_bing, _fetch_sogou, _fetch_ddg,
                _fetch_arxiv]
+    per_source = min(3, num_results)
+
+    async def _run(fetch, client: httpx.AsyncClient) -> list[dict[str, str]]:
+        try:
+            return await fetch(client, query, per_source)
+        except (httpx.HTTPError, ValueError, ET.ParseError):
+            return []
+
+    async with httpx.AsyncClient(
+        timeout=5.0, headers=_COMMON_HEADERS, follow_redirects=True
+    ) as client:
+        results_list = await asyncio.gather(
+            *(_run(f, client) for f in sources))
+
     collected: list[dict[str, str]] = []
     seen: set[str] = set()
-    per_source = min(3, num_results)
-    async with httpx.AsyncClient(
-        timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
-    ) as client:
-        for fetch in sources:
-            try:
-                results = await fetch(client, query, per_source)
-            except (httpx.HTTPError, ValueError, ET.ParseError):
+    for results in results_list:
+        for item in results:
+            url = item.get("url") or ""
+            if not url or url in seen or _is_noise(item):
                 continue
-            for item in results:
-                url = item.get("url") or ""
-                if not url or url in seen or _is_noise(item):
-                    continue
-                seen.add(url)
-                collected.append(item)
+            seen.add(url)
+            collected.append(item)
     return collected[:num_results]
 
 
@@ -369,7 +376,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
     fc_key = os.getenv("FIRECRAWL_API_KEY", "").strip()
     if fc_key:
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=12.0) as client:
                 r = await client.post(
                     FC_SCRAPE_URL,
                     headers={"Authorization": f"Bearer {fc_key}",
@@ -389,7 +396,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if key:
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
+            async with httpx.AsyncClient(timeout=12.0) as client:
                 r = await client.post(
                     DS_FETCH_URL,
                     headers={"Authorization": f"Bearer {key}",
@@ -407,7 +414,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
             pass
     try:
         async with httpx.AsyncClient(
-            timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
+            timeout=8.0, headers=_COMMON_HEADERS, follow_redirects=True
         ) as client:
             resp = await client.get(url)
             resp.raise_for_status()
@@ -425,7 +432,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
         return {"url": url, "status": 0, "length": 0, "content": f"抓取失败：{exc}"}
 
 
-async def download_image(url: str, max_bytes: int = 2_000_000,
+async def download_image(url: str, max_bytes: int = 1_000_000,
                          referer: Optional[str] = None) -> Optional[str]:
     """下载图片，返回 base64 data URL；失败、过大或非图片返回 None。"""
     headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*"}
@@ -439,7 +446,7 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
     for img_url in candidates:
         try:
             async with httpx.AsyncClient(
-                timeout=10.0, headers=headers, follow_redirects=True
+                timeout=6.0, headers=headers, follow_redirects=True
             ) as client:
                 resp = await client.get(img_url)
                 resp.raise_for_status()
