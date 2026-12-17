@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 from llm_client import DeepSeekClient, LLMError, _debug_log
@@ -122,6 +123,8 @@ class WebSearchAgent:
     """挂载 websearch 插件、能根据模型决策调用工具的对话 Agent。"""
 
     MAX_ROUNDS = 6
+    SOFT_DEADLINE = 42.0
+    HARD_DEADLINE = 52.0
 
     def __init__(self, llm: DeepSeekClient, tool_manager: ToolManager,
                  registry: PluginRegistry):
@@ -160,6 +163,7 @@ class WebSearchAgent:
                 await on_event(kind, **payload)
 
         trace: List[Dict[str, Any]] = []
+        started = time.time()
 
         text, img_urls = split_prompt_images(query)
         image_data: List[str] = []
@@ -193,7 +197,15 @@ class WebSearchAgent:
         for round_no in range(1, self.MAX_ROUNDS + 1):
             await emit("thinking", round=round_no)
 
-            if tool_call_total >= max_tool_calls and not revised_once:
+            elapsed = time.time() - started
+            if elapsed >= self.HARD_DEADLINE:
+                break
+            if elapsed >= self.SOFT_DEADLINE:
+                # 软时限：收起工具，要求模型直接收口作答
+                tools = None
+                messages.append({"role": "system",
+                    "content": "时间有限，不要再调用工具，直接给出最简短的最终答案。"})
+            elif tool_call_total >= max_tool_calls and not revised_once:
                 revised_once = True
                 messages.append({"role": "system",
                     "content": "现有资料尚未定位到答案，请换一组关键词或换来源方向"
@@ -318,7 +330,14 @@ class WebSearchAgent:
                 except LLMError as exc:
                     _debug_log(f"收尾作答异常（第{attempt + 1}次）：{exc}")
             if not final_content:
-                if ref.strip():
+                draft = ""
+                for m in reversed(messages):
+                    if m.get("role") == "assistant" and (m.get("content") or "").strip():
+                        draft = m["content"].strip()
+                        break
+                if draft:
+                    final_content = draft
+                elif ref.strip():
                     final_content = ref[:800]
                 else:
                     final_content = "资料不足，无法核实。"

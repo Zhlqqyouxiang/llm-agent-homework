@@ -10,9 +10,13 @@ from . import engines
 
 
 class WebSearchTool(ToolBase):
-    """免 Key 网页检索与抓取工具，暴露 web_search 与 fetch_page 两个函数。"""
+    """免 Key 网页检索与抓取工具，暴露 web_search / fetch_page / list_count。"""
 
     SERVER_NAME = "websearch"
+
+    def __init__(self, config: Any = None):
+        super().__init__(config)
+        self._seen_urls: set[str] = set()
 
     async def connect(self) -> None:
         """无需建立长连接，占位以满足 ToolBase 生命周期契约。"""
@@ -65,6 +69,39 @@ class WebSearchTool(ToolBase):
                         "additionalProperties": False,
                     },
                 ),
+                Tool(
+                    tool_name="list_count",
+                    server_name=self.SERVER_NAME,
+                    description=(
+                        "统计网站栏目列表页在某个日期区间内发布的条目数"
+                        "（自动翻页）。传入 url（列表页第一页）、start_date、"
+                        "end_date（YYYY-MM-DD），返回区间内精确条数与命中条目。"
+                    ),
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "url": {
+                                "type": "string",
+                                "description": "栏目列表页第一页地址。",
+                            },
+                            "start_date": {
+                                "type": "string",
+                                "description": "起始日期 YYYY-MM-DD（含）。",
+                            },
+                            "end_date": {
+                                "type": "string",
+                                "description": "结束日期 YYYY-MM-DD（含）。",
+                            },
+                            "max_pages": {
+                                "type": "integer",
+                                "description": "最多翻页数，默认 40。",
+                                "default": 40,
+                            },
+                        },
+                        "required": ["url", "start_date", "end_date"],
+                        "additionalProperties": False,
+                    },
+                ),
             ]
         }
 
@@ -86,8 +123,11 @@ class WebSearchTool(ToolBase):
                     "结合已有资料与自身知识给出推断，不要直接放弃作答。")
         lines = [f"检索关键词：{query}（共 {len(results)} 条）"]
         for i, item in enumerate(results, 1):
+            summary = (item["summary"] or "").strip()
+            if len(summary) > 230:
+                summary = summary[:230] + "…"
             lines.append(
-                f"{i}. {item['title']}\n   链接：{item['url']}\n   摘要：{item['summary']}"
+                f"{i}. {item['title']}\n   链接：{item['url']}\n   摘要：{summary}"
             )
         return "\n".join(lines)
 
@@ -96,14 +136,29 @@ class WebSearchTool(ToolBase):
         url = (url or link or "").strip()
         if not url:
             return "工具调用缺少页面 URL，请补充链接后再试。"
+        if url in self._seen_urls:
+            return "提示：该 URL 本轮已抓取过，内容见上文；请直接利用已有信息作答，或换一个来源。"
         page = await engines.fetch_page(url)
+        content = page.get("content") or ""
+        if not content.startswith("提示："):
+            self._seen_urls.add(url)
         parts = [
             f"URL：{page['url']}",
             f"状态码：{page['status']}",
             f"正文字符数：{page['length']}",
-            f"正文：\n{page['content']}",
+            f"正文：\n{content}",
         ]
         imgs = page.get("images") or []
         if imgs:
             parts.append("页面图片：" + " ; ".join(imgs))
         return "\n".join(parts)
+
+    async def list_count(self, url: Optional[str] = None,
+                         start_date: Optional[str] = None,
+                         end_date: Optional[str] = None,
+                         max_pages: Optional[int] = 40, **_kw: Any) -> str:
+        url = (url or "").strip()
+        if not url:
+            return "工具调用缺少列表页 URL，请补充链接后再试。"
+        return await engines.count_list(
+            url, start_date or "", end_date or "", int(max_pages or 40))

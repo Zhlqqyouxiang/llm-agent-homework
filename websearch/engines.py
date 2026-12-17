@@ -9,6 +9,7 @@ import re
 from typing import Any, Optional
 
 import httpx
+from urllib.parse import urlparse
 
 DS_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DS_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
@@ -18,7 +19,17 @@ MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
              "AppleWebKit/605.1.15 Mobile/15E148")
 FETCH_MAX_CHARS = 6000
 
+_SEARCH_ENGINE_HOSTS = (
+    "bing.com", "baidu.com", "sogou.com", "duckduckgo.com", "google.com",
+    "so.com", "360.cn", "quark.cn", "so.toutiao.com",
+)
+
 _ZHIHU_PEOPLE_RE = re.compile(r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
+
+
+def is_search_engine(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return any(host == d or host.endswith("." + d) for d in _SEARCH_ENGINE_HOSTS)
 
 _COMMON_HEADERS = {
     "User-Agent": USER_AGENT,
@@ -347,6 +358,10 @@ def _norm_url(url: str) -> str:
 
 async def fetch_page(url: str) -> dict[str, Any]:
     url = _norm_url(url)
+    if is_search_engine(url):
+        return {"url": url, "status": 200, "length": 0,
+                "content": "提示：不要抓取搜索引擎结果页，请直接 web_search 换关键词检索，或打开具体条目链接。",
+                "images": []}
     zh = await _fetch_zhihu_member(url)
     if zh is not None:
         return zh
@@ -450,3 +465,96 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
         except (httpx.HTTPError, ValueError):
             continue
     return None
+
+
+def _list_page_url(base: str, n: int) -> str:
+    if n == 1:
+        return base
+    m = re.search(r"list(\d*)\.htm", base)
+    if m:
+        return base[: m.start()] + f"list{n}.htm" + base[m.end():]
+    if base.endswith("/"):
+        return base + f"list{n}.htm"
+    return base.rstrip("/") + f"/list{n}.htm"
+
+
+def _parse_list_items(html: str) -> list[tuple[str, str, str]]:
+    from bs4 import BeautifulSoup
+
+    soup = BeautifulSoup(html, "html.parser")
+    rows: list[tuple[str, str, str]] = []
+    main = soup.select(
+        "li.news_ul_li, li.list_item, ul.news-list li, div.news-list li, "
+        "ul.news_ul li, .news_list li, .list-item, .article-list li"
+    )
+    fallback = False
+    if not main:
+        fallback = True
+        main = [li for li in soup.select("li")
+                if re.search(r"20\d{2}[-/年.]\d{1,2}", li.get_text(" ", strip=True))]
+    for li in main:
+        anchor = li.find("a", href=True)
+        if not anchor:
+            continue
+        title = (anchor.get("title") or anchor.get_text(" ", strip=True) or "").strip()
+        href = anchor.get("href") or ""
+        if not title or not href:
+            continue
+        text = li.get_text(" ", strip=True)
+        date = ""
+        m = re.search(r"(20\d{2})[-/年.](\d{1,2})[-/月.](\d{1,2})", text)
+        if not m and not fallback:
+            m = re.search(r"/(20\d{2})/(\d{2})(\d{2})/", href)
+        if m:
+            date = f"{m.group(1)}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+        if date:
+            rows.append((date, title, href))
+    return rows
+
+
+async def count_list(url: str, start_date: str, end_date: str,
+                     max_pages: int = 40) -> str:
+    """统计栏目列表页在日期区间内的条目数（自动翻页）。"""
+    if not (re.fullmatch(r"\d{4}-\d{2}-\d{2}", start_date)
+            and re.fullmatch(r"\d{4}-\d{2}-\d{2}", end_date)):
+        return "错误：start_date / end_date 必须是 YYYY-MM-DD 格式。"
+    rows: list[tuple[str, str, str]] = []
+    seen: set[str] = set()
+    pages_read = 0
+    try:
+        async with httpx.AsyncClient(
+            timeout=20.0, follow_redirects=True, trust_env=False,
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"},
+        ) as client:
+            for n in range(1, min(int(max_pages or 40), 80) + 1):
+                page_url = _list_page_url(url, n)
+                resp = await client.get(page_url)
+                if resp.status_code != 200 or not resp.text:
+                    break
+                pages_read += 1
+                page_rows = _parse_list_items(resp.text)
+                new_rows = [r for r in page_rows if r[2] not in seen]
+                if not new_rows:
+                    break
+                for r in new_rows:
+                    seen.add(r[2])
+                rows.extend(new_rows)
+                if max(r[0] for r in new_rows) < start_date:
+                    break
+    except Exception as exc:  # noqa: BLE001
+        return f"错误：列表翻页抓取异常：{type(exc).__name__}: {str(exc)[:140]}"
+
+    matched = sorted((r for r in rows if start_date <= r[0] <= end_date),
+                     key=lambda r: r[0])
+    lines = [
+        f"统计结果：{start_date} 至 {end_date} 共 {len(matched)} 条"
+        f"（读取 {pages_read} 页、{len(rows)} 条记录）。"
+    ]
+    for date, title, href in matched[:90]:
+        lines.append(f"- {date} | {title[:70]} | {href}")
+    if len(matched) > 90:
+        lines.append(f"...（其余 {len(matched) - 90} 条省略）")
+    if not matched and rows:
+        lines.append("最近几条日期样例：" + "; ".join(
+            f"{r[0]} {r[1][:20]}" for r in rows[:5]))
+    return "\n".join(lines)[:6000]
