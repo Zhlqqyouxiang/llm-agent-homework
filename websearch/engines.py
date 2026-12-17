@@ -52,7 +52,8 @@ _WS_RE = re.compile(r"\s+")
 _PAGE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _PAGE_SRC_RE = re.compile(r'src=["\']([^"\']+)["\']')
 _IMG_NOISE = re.compile(
-    r"avatar|logo|icon|emoji|crop\.0\.0\.\d+\.\d+|default|placeholder|"
+    r"avatar|logo|icon|emoji|crop\.|/prd/|face\.t\.sinajs\.cn|expression|"
+    r"h5\.sinaimg\.cn/upload|mintra|tvax|vip|svip|/moter/flags/|simg\.s\.weibo\.com|default|placeholder|"
     r"loading|spacer|blank|/images/|close|weizhi|nybanner|/xx\.|en\.png|"
     r"menu|banner|phone|search", re.I)
 
@@ -100,6 +101,8 @@ def _extract_images(body: str) -> list[str]:
     out: list[str] = []
     for u in dict.fromkeys(urls):
         u = u.strip()
+        if u.startswith("//"):
+            u = "https:" + u
         if not u.startswith("http") or _IMG_NOISE.search(u):
             continue
         out.append(u)
@@ -309,12 +312,23 @@ async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
         await ctx.close()
 
 
+_M_WEIBO_RE = re.compile(r"m\.weibo\.cn/status/(\d+)")
+
+
+def _norm_url(url: str) -> str:
+    m = _M_WEIBO_RE.search(url)
+    if m:
+        return f"https://weibo.com/detail/{m.group(1)}"
+    return url
+
+
 async def fetch_page(url: str) -> dict[str, Any]:
+    url = _norm_url(url)
     zh = await _fetch_zhihu_member(url)
     if zh is not None:
         return zh
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    if key:
+    if key and "weibo.com" not in url:
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 r = await client.post(
@@ -366,10 +380,15 @@ async def fetch_page(url: str) -> dict[str, Any]:
         bare = {"url": final_url, "status": status, "length": len(body),
                 "content": body[:FETCH_MAX_CHARS],
                 "images": _extract_images(text)}
-    if bare["length"] < 300 or "登录墙" in bare["content"]:
+    force_hl = "weibo.com" in url
+    if bare["length"] < 300 or "登录墙" in bare["content"] or force_hl:
         hl = await _headless_fetch(url)
-        if hl and hl["length"] > bare["length"]:
-            return hl
+        if hl:
+            if hl["length"] > bare["length"]:
+                bare["content"] = hl["content"]
+                bare["length"] = hl["length"]
+            if hl.get("images"):
+                bare["images"] = hl["images"]
     return bare
 
 
@@ -383,8 +402,11 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
     elif "zhimg.com" in url:
         headers["Referer"] = "https://www.zhihu.com/"
     candidates = [url]
-    if "sinaimg.cn" in url and "/middle/" in url:
-        candidates.insert(0, url.replace("/middle/", "/large/"))
+    if "sinaimg.cn" in url:
+        hi = re.sub(r"/(?:orj360|bmiddle|thumb150|mw2000|square|middle)/",
+                    "/large/", url)
+        if hi != url:
+            candidates.insert(0, hi)
     for img_url in candidates:
         try:
             async with httpx.AsyncClient(
