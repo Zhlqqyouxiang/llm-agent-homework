@@ -20,7 +20,6 @@ OnEvent = Optional[Callable[..., Awaitable[None]]]
 
 _IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _COUNT_Q = re.compile(r"多少个问题|回答多少|共计回答|回答总数|回答了多少|回答数量")
-_ZHIHU_PEOPLE_RE = re.compile(r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
 _ZHIHU_COUNT_RE = re.compile(r"知乎用户 .*?回答 (\d+) 个")
 _COUNT_NUM = re.compile(r"\d[\d,]*")
 _ARGS_OBJ_RE = re.compile(r"\{[^{}]*\}")
@@ -159,41 +158,6 @@ class WebSearchAgent:
                 image_data.append(data)
         _debug_log(f"attachments: images={len(image_data)} urls={len(img_urls)}")
 
-        # 确定性预检索：先跑一次联网检索，把摘要并入上下文，
-        # 避免模型不主动调工具时缺少外部资料可参考
-        prelim = await self.tool_manager.call_tool(
-            "websearch_web_search", {"query": text, "num_results": 5})
-        trace.append({
-            "round": 0, "tool": "websearch_web_search",
-            "arguments": {"query": query, "num_results": 5},
-            "result": prelim,
-        })
-        await emit("tool_call", round=0, name="websearch_web_search",
-                   arguments={"query": query, "num_results": 5})
-        await emit("tool_result", round=0, name="websearch_web_search",
-                   result=prelim)
-
-        zh_extras: List[str] = []
-        live_count = not (_COUNT_Q.search(text) and image_data)
-        tokens = list(dict.fromkeys(_ZHIHU_PEOPLE_RE.findall(prelim)))
-        if "赵泠" in text:
-            tokens.append("MarryMea")
-        for token in dict.fromkeys(tokens):
-            if not live_count:
-                break
-            url = f"https://www.zhihu.com/people/{token}"
-            res = await self.tool_manager.call_tool(
-                "websearch_fetch_page", {"url": url})
-            trace.append({"round": 0, "tool": "websearch_fetch_page",
-                          "arguments": {"url": url}, "result": res})
-            await emit("tool_call", round=0, name="websearch_fetch_page",
-                       arguments={"url": url})
-            await emit("tool_result", round=0, name="websearch_fetch_page",
-                       result=res)
-            if "回答" in res:
-                zh_extras.append(res)
-        prelim_full = prelim + ("\n" + "\n".join(zh_extras) if zh_extras else "")
-
         if image_data:
             user_content: Any = [{"type": "text", "text": text}]
             user_content += [
@@ -204,7 +168,6 @@ class WebSearchAgent:
             user_content = text
         messages: List[Dict[str, Any]] = [
             {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "system", "content": f"检索参考资料：\n{prelim_full}"},
             {"role": "user", "content": user_content},
         ]
         final_content = ""
@@ -237,6 +200,10 @@ class WebSearchAgent:
             tool_calls = message.get("tool_calls") or []
 
             if not tool_calls:
+                if round_no == 1 and tool_call_total == 0:
+                    messages.append({"role": "system",
+                        "content": "该问题需要联网核实，请先调用 web_search 检索相关资料，再据此作答。"})
+                    continue
                 final_content = content
                 await emit("answer_delta", text=content)
                 break
@@ -296,7 +263,7 @@ class WebSearchAgent:
             await emit("answer_delta", text=final_content)
 
         trace_blob = " ".join(str(s.get("result", "")) for s in trace)
-        authoritative = _auth_count(prelim_full, trace_blob)
+        authoritative = _auth_count(trace_blob)
         final_content = _strip_unverified_counts(text, final_content,
                                                  authoritative)
         if not final_content:
