@@ -43,7 +43,8 @@ _WALL_URL_RE = re.compile(
 _WALL_TEXT_RE = re.compile(
     r"扫码登录|账号登录|手机号登录|滑块验证|安全验证|captcha|passport\.visitor|"
     r"请登录后查看|登录即可查看|Sina Visitor System|window\.use_fp|"
-    r"verify-?wall|登录墙|var glb", re.I)
+    r"verify-?wall|登录墙|var glb|请求存在异常|暂时限制本次访问|限制本次访问|"
+    r"小管家反馈|访问异常", re.I)
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -192,6 +193,74 @@ async def _fetch_zhihu_member(url: str) -> Optional[dict[str, Any]]:
         return None
 
 
+_PW = None
+_PW_BROWSER = None
+
+
+async def _get_browser():
+    global _PW, _PW_BROWSER
+    if _PW_BROWSER is None:
+        from playwright.async_api import async_playwright
+        _PW = await async_playwright().start()
+        _PW_BROWSER = await _PW.chromium.launch(
+            headless=True,
+            args=["--no-sandbox", "--disable-dev-shm-usage"])
+    return _PW_BROWSER
+
+
+async def close_browser():
+    global _PW, _PW_BROWSER
+    if _PW_BROWSER is not None:
+        try:
+            await _PW_BROWSER.close()
+        except Exception:
+            pass
+        _PW_BROWSER = None
+    if _PW is not None:
+        try:
+            await _PW.stop()
+        except Exception:
+            pass
+        _PW = None
+
+
+async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
+    try:
+        browser = await _get_browser()
+    except Exception:
+        return None
+    ctx = await browser.new_context(
+        user_agent=USER_AGENT, locale="zh-CN",
+        viewport={"width": 1280, "height": 900})
+    page = await ctx.new_page()
+    try:
+        await page.route(
+            r"**/*.{png,jpg,jpeg,gif,webp,svg,woff,woff2,ttf,mp4,css}",
+            lambda route: route.abort())
+        resp = await page.goto(url, wait_until="domcontentloaded", timeout=8000)
+        try:
+            await page.wait_for_load_state("networkidle", timeout=3000)
+        except Exception:
+            pass
+        await page.evaluate(
+            "() => document.querySelectorAll("
+            "'script,style,noscript,svg,iframe,template').forEach(e=>e.remove())")
+        html = await page.content()
+        final_url = page.url
+        status = resp.status if resp else 200
+        if _is_login_wall(final_url, html):
+            return {"url": final_url, "status": status, "length": 0,
+                    "content": "登录墙/风控拦截，未取到正文。", "images": []}
+        body = _clean(html)
+        return {"url": final_url, "status": status, "length": len(body),
+                "content": body[:FETCH_MAX_CHARS],
+                "images": _extract_images(html)}
+    except Exception:
+        return None
+    finally:
+        await ctx.close()
+
+
 async def fetch_page(url: str) -> dict[str, Any]:
     zh = await _fetch_zhihu_member(url)
     if zh is not None:
@@ -235,14 +304,21 @@ async def fetch_page(url: str) -> dict[str, Any]:
             last_exc = exc
             continue
     if not text:
-        return {"url": url, "status": 0, "length": 0,
-                "content": f"抓取失败：{last_exc}"}
-    if _is_login_wall(final_url, text):
-        return {"url": final_url, "status": status, "length": 0,
+        bare: dict[str, Any] = {"url": url, "status": 0, "length": 0,
+                                 "content": f"抓取失败：{last_exc}"}
+    elif _is_login_wall(final_url, text):
+        bare = {"url": final_url, "status": status, "length": 0,
                 "content": "登录墙/风控拦截，未取到正文。", "images": []}
-    body = _clean(text)
-    return {"url": final_url, "status": status, "length": len(body),
-            "content": body[:FETCH_MAX_CHARS], "images": _extract_images(text)}
+    else:
+        body = _clean(text)
+        bare = {"url": final_url, "status": status, "length": len(body),
+                "content": body[:FETCH_MAX_CHARS],
+                "images": _extract_images(text)}
+    if bare["length"] < 300 or "登录墙" in bare["content"]:
+        hl = await _headless_fetch(url)
+        if hl and hl["length"] > bare["length"]:
+            return hl
+    return bare
 
 
 async def download_image(url: str, max_bytes: int = 1_000_000,

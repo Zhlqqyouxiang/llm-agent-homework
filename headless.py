@@ -27,6 +27,7 @@ from llm_client import DeepSeekClient, LLMError
 from plugins import PluginRegistry
 from tools import ToolManager
 import websearch
+from websearch import engines
 
 
 def parse_args(argv: List[str]) -> Tuple[str, str, str]:
@@ -144,6 +145,7 @@ async def main() -> int:
                   "trace": [], "disclosure": ""}
     _save_answer(query, result)
     trace_path = write_trace(query, result)
+    await engines.close_browser()
 
     payload = {
         "answer": result["reply"],
