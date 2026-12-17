@@ -430,6 +430,25 @@ async def fetch_page(url: str) -> dict[str, Any]:
     return bare
 
 
+def _upscale_image(data: bytes) -> tuple[bytes, str]:
+    """小图（宽 <1000）放大到 ≤1600 再送视觉模型，降低读点误判；失败回退原图。"""
+    try:
+        import io
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        if im.width >= 1000:
+            return data, "image/jpeg"
+        scale = min(3.0, 1600.0 / im.width)
+        im = im.resize((int(im.width * scale), int(im.height * scale)),
+                       Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        return buf.getvalue(), "image/png"
+    except Exception:  # noqa: BLE001
+        return data, "image/jpeg"
+
+
 async def download_image(url: str, max_bytes: int = 2_000_000,
                          referer: Optional[str] = None) -> Optional[str]:
     headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*"}
@@ -458,7 +477,10 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
                 ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
                 if ctype and not ctype.startswith("image/"):
                     continue
-                if not ctype:
+                up_data, up_mime = _upscale_image(data)
+                if len(up_data) <= max_bytes:
+                    data, ctype = up_data, up_mime
+                elif not ctype:
                     ctype = "image/jpeg"
                 b64 = base64.b64encode(data).decode()
                 return f"data:{ctype};base64,{b64}"

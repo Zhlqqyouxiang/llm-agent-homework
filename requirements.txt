@@ -4,3 +4,4 @@ python-dotenv>=1.0
 beautifulsoup4>=4.12
 playwright>=1.66
 # 浏览器二进制另需: python3 -m playwright install chromium-headless-shell
+pillow>=10.0
