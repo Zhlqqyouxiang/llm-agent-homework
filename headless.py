@@ -115,7 +115,7 @@ def write_trace(query: str, result: Dict[str, Any]) -> str:
 async def main() -> int:
     load_dotenv()
     baseurl, key, query = parse_args(sys.argv[1:])
-    model = model_from_key(key) or os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+    model = model_from_key(key) or os.getenv("DEEPSEEK_MODEL", "deepseek-v4.1-flash")
     _debug(f"argv={sys.argv[1:]}")
     _debug(f"baseurl={baseurl} model={model} key={key[:6]}***")
     if not query:

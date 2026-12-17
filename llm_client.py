@@ -80,7 +80,7 @@ class DeepSeekClient:
         api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
         base_url = os.getenv("DEEPSEEK_BASE_URL",
                               "https://api.deepseek.com/v1").strip()
-        model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat").strip()
+        model = os.getenv("DEEPSEEK_MODEL", "deepseek-v4.1-flash").strip()
         return cls(api_key, base_url, model)
 
     async def chat(self, messages: List[Dict[str, Any]],

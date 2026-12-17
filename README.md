@@ -60,7 +60,7 @@ cp .env.example .env
 ```
 DEEPSEEK_API_KEY=sk-你的密钥
 DEEPSEEK_BASE_URL=https://api.deepseek.com/v1
-DEEPSEEK_MODEL=deepseek-chat
+DEEPSEEK_MODEL=deepseek-v4.1-flash
 ```
 
 > 使用 agent2api 等反代服务时，把 `DEEPSEEK_BASE_URL` 改成反代地址，
