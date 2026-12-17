@@ -26,6 +26,13 @@ _COUNT_NUM = re.compile(r"\d[\d,]*")
 _ARGS_OBJ_RE = re.compile(r"\{[^{}]*\}")
 _WEB_IMG_RE = re.compile(
     r"https?://[^\s;）)\"']+?\.(?:jpg|jpeg|png|webp|gif)[^\s;）)\"']*", re.I)
+_MARKUP_RE = re.compile(
+    r"(<\|{1,2}[^>]*>|＜｜[^＞]*＞|<｜[^>]*>|｜DSML｜｜)")
+
+
+def _clean_markup(text: str) -> str:
+    """剔除答案正文里残留的工具调用标记，避免被判格式作废。"""
+    return re.sub(r"\s{2,}", " ", _MARKUP_RE.sub(" ", text or "")).strip()
 
 
 def _unwrap(obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -347,6 +354,7 @@ class WebSearchAgent:
         authoritative = _auth_count(trace_blob)
         final_content = _strip_unverified_counts(text, final_content,
                                                  authoritative)
+        final_content = _clean_markup(final_content)
         if not final_content:
             final_content = "资料不足，无法核实。"
 
