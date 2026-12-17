@@ -101,8 +101,9 @@ SYSTEM_PROMPT = (
     "换绰号、账号名、事件名组合再搜，不凭同名条目下结论。\n"
     "3. 摘要不足时取 1-2 条链接 fetch_page 读正文，数值、日期、编号、作者以详情页"
     "正文为准，不再反复抓取无关页面。\n"
-    "4. 配图中的昵称、名单、数值、图表、日期须据图提取；昵称数字逐字抄录，不臆造"
-    "形近字；榜单按左侧名次编号取第一名。\n"
+    "4. 配图中的昵称、名单、数值、图表、日期须据图提取；主页截图里的话题标签、"
+    "回答分类、标题关键词用于判断所属领域，无明确标签时按回答标题/话题归纳；"
+    "昵称数字逐字抄录，不臆造形近字；榜单按左侧名次编号取第一名。\n"
     "5. 检索无关不得用记忆中相近人物、选手或梗顶替；无可靠依据就标注不确定。\n"
     "6. 直接给结果：只写结论与必要的数值、名称、日期，不列推断依据、不写配图识别"
     "经过、不附信息来源套话。\n"
@@ -162,6 +163,8 @@ class WebSearchAgent:
             data = await engines.download_image(u)
             if data:
                 image_data.append(data)
+            else:
+                _debug_log(f"image download failed: {u[:80]}")
         web_images: List[str] = []
         _debug_log(f"attachments: images={len(image_data)} urls={len(img_urls)}")
 

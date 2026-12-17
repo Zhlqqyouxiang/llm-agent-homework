@@ -321,13 +321,15 @@ async def fetch_page(url: str) -> dict[str, Any]:
     return bare
 
 
-async def download_image(url: str, max_bytes: int = 1_000_000,
+async def download_image(url: str, max_bytes: int = 2_000_000,
                          referer: Optional[str] = None) -> Optional[str]:
     headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*"}
     if referer:
         headers["Referer"] = referer
     elif "sinaimg.cn" in url:
         headers["Referer"] = "https://www.sina.cn/"
+    elif "zhimg.com" in url:
+        headers["Referer"] = "https://www.zhihu.com/"
     candidates = [url]
     if "sinaimg.cn" in url and "/middle/" in url:
         candidates.insert(0, url.replace("/middle/", "/large/"))
@@ -342,8 +344,10 @@ async def download_image(url: str, max_bytes: int = 1_000_000,
                 if not data or len(data) > max_bytes:
                     continue
                 ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
-                if not ctype.startswith("image/"):
+                if ctype and not ctype.startswith("image/"):
                     continue
+                if not ctype:
+                    ctype = "image/jpeg"
                 b64 = base64.b64encode(data).decode()
                 return f"data:{ctype};base64,{b64}"
         except (httpx.HTTPError, ValueError):
