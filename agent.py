@@ -25,18 +25,24 @@ _COUNT_NUM = re.compile(r"\d[\d,]*")
 _ARGS_OBJ_RE = re.compile(r"\{[^{}]*\}")
 
 
+def _unwrap(obj: Dict[str, Any]) -> Dict[str, Any]:
+    if set(obj.keys()) == {"arguments"} and isinstance(obj["arguments"], dict):
+        return obj["arguments"]
+    return obj
+
+
 def _parse_arguments(raw_args: Any) -> Dict[str, Any]:
     if isinstance(raw_args, dict):
-        return raw_args
+        return _unwrap(raw_args)
     if not isinstance(raw_args, str) or not raw_args.strip():
         return {}
     try:
-        return json.loads(raw_args)
+        return _unwrap(json.loads(raw_args))
     except json.JSONDecodeError:
         merged: Dict[str, Any] = {}
         for m in _ARGS_OBJ_RE.finditer(raw_args):
             try:
-                merged.update(json.loads(m.group(0)))
+                merged.update(_unwrap(json.loads(m.group(0))))
             except json.JSONDecodeError:
                 continue
         return merged
@@ -75,7 +81,9 @@ SYSTEM_PROMPT = (
     "1. 遇到不确定的概念、网络梗、流行语、新事物、最新事实，或需要外部资料"
     "佐证的问题，应调用 web_search 联网查证；不要因为“这是梗”就跳过检索。\n"
     "2. 检索时提炼 2–4 个最核心的中文实体关键词，剔除“时间/多少/是什么/最早/"
-    "提出者/学历”等疑问与修饰成分，不要把整句提问原样作为搜索词；优先用中文关键词。\n"
+    "提出者/学历”等疑问与修饰成分，不要把整句提问原样作为搜索词；优先用中文关键词。"
+    "若首轮结果只是泛科普、或指向同名其他人物，应换用当事人绰号、账号名、"
+    "相关事件名组合再检索，不要凭同名条目下结论。\n"
     "3. 只有你自身非常确定的纯常识、基础概念，才直接作答，不必检索。\n"
     "4. 若检索返回“未检索到相关结果”，不要再换同义词、换语种重复搜索；"
     "直接作答，并注明该结论基于已有知识、未检索到公开来源。\n"
@@ -244,6 +252,8 @@ class WebSearchAgent:
                     result = f"工具调用失败：{exc}，请结合已有信息直接作答。"
                 trace.append({"round": round_no, "tool": name,
                               "arguments": arguments, "result": result})
+                _debug_log(f"tool[round {round_no}] {name} args="
+                           f"{str(arguments)[:120]} result={str(result)[:200]!r}")
                 await emit("tool_result", round=round_no, name=name,
                            result=result)
 
@@ -262,12 +272,22 @@ class WebSearchAgent:
             pass
 
         if not final_content:
-            try:
-                msg = await self.llm.astream(
-                    messages, tools=None, on_delta=lambda t: None)
-                final_content = msg.get("content") or ""
-            except LLMError as exc:
-                _debug_log(f"收尾作答异常：{exc}")
+            ref = "\n".join(str(s.get("result", ""))[:500]
+                            for s in trace if s.get("result"))
+            closing = list(messages)
+            if ref:
+                closing.append({"role": "system",
+                    "content": f"已有检索资料：\n{ref}\n"
+                               "请基于以上资料直接给出最终结论，不要再调用工具。"})
+            for attempt in range(2):
+                try:
+                    msg = await self.llm.astream(
+                        closing, tools=None, on_delta=lambda t: None)
+                    final_content = msg.get("content") or ""
+                    if final_content.strip():
+                        break
+                except LLMError as exc:
+                    _debug_log(f"收尾作答异常（第{attempt + 1}次）：{exc}")
             if not final_content:
                 final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
             await emit("answer_delta", text=final_content)
