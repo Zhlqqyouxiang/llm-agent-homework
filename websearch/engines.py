@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import html
 import os
@@ -25,6 +26,22 @@ _SEARCH_ENGINE_HOSTS = (
 )
 
 _ZHIHU_PEOPLE_RE = re.compile(r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
+
+_BINARY_EXT = re.compile(
+    r"\.(pdf|doc|docx|xls|xlsx|ppt|pptx|zip|rar|7z|tar|gz|mp4|mp3|"
+    r"mov|avi|exe|dmg|apk)(\?|$)", re.I)
+_BINARY_CT = ("application/pdf", "application/zip", "application/x-zip",
+              "application/octet-stream", "application/msword",
+              "application/vnd.ms", "application/vnd.openxmlformats")
+
+
+def _is_binary_url(url: str) -> bool:
+    return bool(_BINARY_EXT.search(urlparse(url).path))
+
+
+def _is_binary_ct(content_type: str) -> bool:
+    ct = (content_type or "").lower()
+    return any(tag in ct for tag in _BINARY_CT)
 
 
 def is_search_engine(url: str) -> bool:
@@ -362,18 +379,26 @@ async def fetch_page(url: str) -> dict[str, Any]:
         return {"url": url, "status": 200, "length": 0,
                 "content": "提示：不要抓取搜索引擎结果页，请直接 web_search 换关键词检索，或打开具体条目链接。",
                 "images": []}
+    if _is_binary_url(url):
+        return {"url": url, "status": 200, "length": 0,
+                "content": "该链接为 PDF/压缩包等二进制文件，已跳过；请改用网页摘要或其他 HTML 页面来源。",
+                "images": []}
     zh = await _fetch_zhihu_member(url)
     if zh is not None:
         return zh
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
     if key and "weibo.com" not in url:
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
-                r = await client.post(
-                    DS_FETCH_URL,
-                    headers={"Authorization": f"Bearer {key}",
-                             "Content-Type": "application/json"},
-                    json={"url": url})
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5, read=10, write=5, pool=5)
+            ) as client:
+                r = await asyncio.wait_for(
+                    client.post(
+                        DS_FETCH_URL,
+                        headers={"Authorization": f"Bearer {key}",
+                                 "Content-Type": "application/json"},
+                        json={"url": url}),
+                    timeout=15.0)
                 r.raise_for_status()
                 data = r.json()
                 body = _strip_nav((data.get("content") or "").strip())
@@ -381,7 +406,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
                     return {"url": url, "status": 200, "length": len(body),
                             "content": body[:FETCH_MAX_CHARS],
                             "images": _extract_images(body)}
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
             pass
     text = ""
     final_url = url
@@ -394,17 +419,21 @@ async def fetch_page(url: str) -> dict[str, Any]:
             h["Cookie"] = ck
         try:
             async with httpx.AsyncClient(
-                timeout=8.0, headers=h, follow_redirects=True
+                timeout=httpx.Timeout(connect=5, read=8, write=5, pool=5),
+                headers=h, follow_redirects=True,
             ) as client:
-                resp = await client.get(url)
+                resp = await asyncio.wait_for(client.get(url), timeout=15.0)
                 resp.raise_for_status()
+                if _is_binary_ct(resp.headers.get("content-type", "")):
+                    last_exc = ValueError("响应为二进制文件，已跳过")
+                    continue
                 charset = resp.encoding or "utf-8"
                 text = resp.content.decode(charset, errors="replace")
                 final_url = str(resp.url)
                 status = resp.status_code
                 if not _is_login_wall(final_url, text):
                     break
-        except (httpx.HTTPError, ValueError) as exc:
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError) as exc:
             last_exc = exc
             continue
     if not text:
@@ -467,9 +496,10 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
     for img_url in candidates:
         try:
             async with httpx.AsyncClient(
-                timeout=6.0, headers=headers, follow_redirects=True
+                timeout=httpx.Timeout(connect=5, read=6, write=5, pool=5),
+                headers=headers, follow_redirects=True,
             ) as client:
-                resp = await client.get(img_url)
+                resp = await asyncio.wait_for(client.get(img_url), timeout=10.0)
                 resp.raise_for_status()
                 data = resp.content
                 if not data or len(data) > max_bytes:
@@ -484,7 +514,7 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
                     ctype = "image/jpeg"
                 b64 = base64.b64encode(data).decode()
                 return f"data:{ctype};base64,{b64}"
-        except (httpx.HTTPError, ValueError):
+        except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
             continue
     return None
 
