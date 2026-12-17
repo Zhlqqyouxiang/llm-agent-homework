@@ -33,7 +33,7 @@ USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
               "AppleWebKit/605.1.15 Mobile/15E148")
-FETCH_MAX_CHARS = 3000
+FETCH_MAX_CHARS = 6000
 
 _ZHIHU_PEOPLE_RE = re.compile(
     r"zhihu\.com/people/([A-Za-z0-9_.-]+)")
@@ -52,7 +52,8 @@ _PAGE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _PAGE_SRC_RE = re.compile(r'src=["\']([^"\']+)["\']')
 _IMG_NOISE = re.compile(
     r"avatar|logo|icon|emoji|crop\.0\.0\.\d+\.\d+|default|placeholder|"
-    r"loading|spacer|blank", re.I)
+    r"loading|spacer|blank|/images/|close|weizhi|nybanner|/xx\.|en\.png|"
+    r"menu|banner|phone|search", re.I)
 
 _NOISE_TITLE = re.compile(
     r"汉语汉字|汉典|字典|汉语国学|部首|拼音|汉字的意思|汉语词语|拼音组词"
@@ -68,6 +69,20 @@ def _is_noise(item: dict[str, str]) -> bool:
 
 def _clean(text: str) -> str:
     return _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", text))).strip()
+
+
+_NAV_LINK_RE = re.compile(
+    r"^\s*-?\s*\[[^\]]+\]\(https?://[^)]+\)\s*$")
+
+
+def _strip_nav(body: str) -> str:
+    """剔除整行纯链接的导航菜单行，压缩菜单对正文窗口的挤占。"""
+    kept: list[str] = []
+    for ln in body.splitlines():
+        if _NAV_LINK_RE.match(ln):
+            continue
+        kept.append(ln)
+    return "\n".join(kept)
 
 
 def _extract_images(body: str) -> list[str]:
@@ -284,19 +299,20 @@ async def _fetch_arxiv(client: httpx.AsyncClient, query: str,
 
 
 async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
-    """多源聚合检索：Bing -> 搜狗 -> 360 -> DuckDuckGo -> arXiv，按链接去重。"""
+    """多源聚合检索：DeepSeek -> Firecrawl -> 国内源 -> DDG -> arXiv，跨源去重。"""
     query = _normalize_query(query)
-    sources = [_fetch_firecrawl_search, _fetch_deepseek, _fetch_baidu,
+    sources = [_fetch_deepseek, _fetch_firecrawl_search, _fetch_baidu,
                _fetch_so360, _fetch_bing, _fetch_sogou, _fetch_ddg,
                _fetch_arxiv]
     collected: list[dict[str, str]] = []
     seen: set[str] = set()
+    per_source = min(3, num_results)
     async with httpx.AsyncClient(
         timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
     ) as client:
         for fetch in sources:
             try:
-                results = await fetch(client, query, num_results)
+                results = await fetch(client, query, per_source)
             except (httpx.HTTPError, ValueError, ET.ParseError):
                 continue
             for item in results:
@@ -305,8 +321,6 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
                     continue
                 seen.add(url)
                 collected.append(item)
-                if len(collected) >= num_results:
-                    return collected[:num_results]
     return collected[:num_results]
 
 
@@ -365,6 +379,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
                 r.raise_for_status()
                 data = r.json()
                 body = ((data.get("data") or {}).get("markdown") or "").strip()
+                body = _strip_nav(body)
                 if body:
                     return {"url": url, "status": 200, "length": len(body),
                             "content": body[:FETCH_MAX_CHARS],
@@ -383,6 +398,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
                 r.raise_for_status()
                 data = r.json()
                 body = (data.get("content") or "").strip()
+                body = _strip_nav(body)
                 if body:
                     return {"url": url, "status": 200, "length": len(body),
                             "content": body[:FETCH_MAX_CHARS],
