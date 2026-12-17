@@ -68,7 +68,17 @@ def _is_noise(item: dict[str, str]) -> bool:
 
 
 def _clean(text: str) -> str:
-    return _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", text))).strip()
+    # 先剔除脚本/样式块，避免其文本混入正文
+    text = re.sub(r"<script\b.*?</script\s*>", " ", text, flags=re.I | re.S)
+    text = re.sub(r"<style\b.*?</style\s*>", " ", text, flags=re.I | re.S)
+    # 保留表格行/列结构：</tr> 换行，</td>/</th> 用分隔符，其余标签去标签留文本
+    text = re.sub(r"</tr\s*>", "\n", text, flags=re.I)
+    text = re.sub(r"</t[dh]\s*>", " | ", text, flags=re.I)
+    text = _TAG_RE.sub(" ", text)
+    text = html.unescape(text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    return text.strip()
 
 
 _NAV_LINK_RE = re.compile(r"^\s*-?\s*\[[^\]]+\]\(https?://[^)]+\)\s*$")
