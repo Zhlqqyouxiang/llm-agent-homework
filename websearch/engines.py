@@ -218,6 +218,43 @@ async def _get_browser():
     return _PW_BROWSER
 
 
+def _load_cookie_pairs() -> dict[str, str]:
+    raw = os.getenv("WEIBO_COOKIE", "").strip()
+    pairs: dict[str, str] = {}
+    if not raw:
+        return pairs
+    for part in raw.split(";"):
+        part = part.strip()
+        if "=" in part:
+            k, v = part.split("=", 1)
+            pairs[k.strip()] = v.strip()
+    return pairs
+
+
+def _cookie_header(url: str) -> Optional[str]:
+    if "weibo.com" not in url:
+        return None
+    pairs = _load_cookie_pairs()
+    if not pairs:
+        return None
+    return "; ".join(f"{k}={v}" for k, v in pairs.items())
+
+
+async def _inject_cookies(ctx, url: str) -> None:
+    if "weibo.com" not in url:
+        return
+    pairs = _load_cookie_pairs()
+    if not pairs:
+        return
+    cookies = [{"name": k, "value": v, "domain": ".weibo.com",
+                "path": "/", "httpOnly": False, "secure": True}
+               for k, v in pairs.items()]
+    try:
+        await ctx.add_cookies(cookies)
+    except Exception:
+        pass
+
+
 async def close_browser():
     global _PW, _PW_BROWSER
     if _PW_BROWSER is not None:
@@ -242,6 +279,7 @@ async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
     ctx = await browser.new_context(
         user_agent=USER_AGENT, locale="zh-CN",
         viewport={"width": 1280, "height": 900})
+    await _inject_cookies(ctx, url)
     page = await ctx.new_page()
     try:
         await page.route(
@@ -298,9 +336,13 @@ async def fetch_page(url: str) -> dict[str, Any]:
     status = 0
     last_exc: Optional[Exception] = None
     for hdrs in (_COMMON_HEADERS, _MOBILE_HEADERS):
+        h = dict(hdrs)
+        ck = _cookie_header(url)
+        if ck:
+            h["Cookie"] = ck
         try:
             async with httpx.AsyncClient(
-                timeout=8.0, headers=hdrs, follow_redirects=True
+                timeout=8.0, headers=h, follow_redirects=True
             ) as client:
                 resp = await client.get(url)
                 resp.raise_for_status()
