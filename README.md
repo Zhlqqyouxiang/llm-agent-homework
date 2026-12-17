@@ -25,7 +25,7 @@ llm-agent-homework/
 │   └── registry.py        # 插件注册表 + 按清单反射加载组件
 └── websearch/
     ├── plugin.json         # websearch 插件清单
-    ├── engines.py          # 多源聚合检索（Bing/搜狗/360/DDG/arXiv）与网页抓取
+    ├── engines.py          # DeepSeek 检索/抓取 + 裸 HTTP 兜底 + Playwright headless 渲染
     └── websearch_tool.py   # WebSearchTool(ToolBase)：web_search / fetch_page
 ```
 
@@ -36,15 +36,17 @@ llm-agent-homework/
 | 命令行聊天形式 | `main.py`：rich 终端 TUI，对话触发工具、展示轨迹表与回复面板 |
 | web-search（网页检索） | `websearch/engines.py` 的 `search_web` |
 | web-fetch（正文抓取） | `websearch/engines.py` 的 `fetch_page` |
-| 多 search backend 融合 | `search_web` 聚合 Bing、搜狗、360、DuckDuckGo、arXiv，按链接去重，单源失败自动跳过 |
+| 多 search backend 融合 | `search_web` 走 DeepSeek 官方 search；`fetch_page` 融合 DeepSeek fetch、裸 HTTP、headless 渲染兜底 |
 | 插件管理（参照 ms-agent） | `plugin.json` 清单 + `PluginRegistry` 反射加载工具类 + `ToolManager` 注册分发 |
 
 ## 环境准备
 
-依赖仅 httpx、rich、python-dotenv：
+依赖 httpx、rich、python-dotenv、playwright：
 
 ```bash
 pip install -r requirements.txt
+# headless 渲染所需浏览器二进制（轻量 headless-shell）
+python3 -m playwright install chromium-headless-shell
 ```
 
 复制配置模板并填写（`.env` 已被 `.gitignore` 忽略，不会提交）：
@@ -128,6 +130,6 @@ pytest test_websearch.py -v
 
 ## 备注
 
-- 检索依次聚合 Bing、搜狗、360、DuckDuckGo、arXiv，任一源不可用或无结果时自动跳过下一源；arXiv 仅覆盖学术论文；
+- 检索走 DeepSeek 官方 search 端点；抓取依次为 DeepSeek fetch、裸 HTTP（桌面/移动 UA）、Playwright headless 渲染兜底；裸 HTTP 正文过短或命中登录墙/JS 空壳时才触发 headless，单页限时 8s；
 - 对外工具名为 `websearch_web_search`（`server_tool` 下划线拼接），
   function.name 仅允许 `[a-zA-Z0-9_-]`，不能含冒号。
