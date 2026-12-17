@@ -110,7 +110,7 @@ SYSTEM_PROMPT = (
 class WebSearchAgent:
     """挂载 websearch 插件、能根据模型决策调用工具的对话 Agent。"""
 
-    MAX_ROUNDS = 4
+    MAX_ROUNDS = 6
 
     def __init__(self, llm: DeepSeekClient, tool_manager: ToolManager,
                  registry: PluginRegistry):
@@ -173,14 +173,23 @@ class WebSearchAgent:
         final_content = ""
         empty_searches = 0
         tool_call_total = 0
-        max_tool_calls = 4
+        max_tool_calls = 6
+        revised_once = False
 
         for round_no in range(1, self.MAX_ROUNDS + 1):
             await emit("thinking", round=round_no)
 
-            # 连续检索为空或工具调用次数达上限后，不再提供工具，强制直接作答
-            tools = None if (empty_searches >= 2 or
-                             tool_call_total >= max_tool_calls) else self._tools_schema
+            if tool_call_total >= max_tool_calls and not revised_once:
+                revised_once = True
+                messages.append({"role": "system",
+                    "content": "现有资料尚未定位到答案，请换一组关键词或换来源方向"
+                               "（如官方公告、财报、招股书原文）再检索一次；"
+                               "检索后必须直接给出最终结论。"})
+                tools = self._tools_schema
+            else:
+                # 连续检索为空或工具调用次数达上限后，不再提供工具，强制直接作答
+                tools = None if (empty_searches >= 2 or
+                                 tool_call_total >= max_tool_calls) else self._tools_schema
             round_parts: List[str] = []
             try:
                 message = await self.llm.astream(
@@ -249,7 +258,7 @@ class WebSearchAgent:
                     "content": result,
                 })
         else:
-            final_content = "已达到最大工具调用轮数，仍未得到最终回复。"
+            pass
 
         if not final_content:
             try:
