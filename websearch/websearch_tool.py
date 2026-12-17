@@ -81,8 +81,9 @@ class WebSearchTool(ToolBase):
         results: List[Dict[str, str]] = await engines.search_web(
             query, num_results=int(num_results or 5))
         if not results:
-            return ("未检索到相关结果。请结合你已有的知识直接回答，"
-                    "不要再换同义词或语种重复搜索。")
+            return ("未检索到相关结果。请更换关键词或换信息来源方向"
+                    "（官方公告、权威媒体、百科）再次检索；仍无结果时，"
+                    "结合已有资料与自身知识给出推断，不要直接放弃作答。")
         lines = [f"检索关键词：{query}（共 {len(results)} 条）"]
         for i, item in enumerate(results, 1):
             lines.append(

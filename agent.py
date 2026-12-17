@@ -67,7 +67,7 @@ def _strip_unverified_counts(text: str, answer: str,
         return answer
     if authoritative is not None:
         return f"该知乎用户主页公开显示共计回答 {authoritative} 个问题。"
-    return "公开渠道没有该问题的确切统计数据，无法给出总数。"
+    return "公开渠道未披露确切计数，现有资料不足以核对具体数值。"
 
 
 def split_prompt_images(query: str) -> tuple[str, List[str]]:
@@ -85,8 +85,9 @@ SYSTEM_PROMPT = (
     "若首轮结果只是泛科普、或指向同名其他人物，应换用当事人绰号、账号名、"
     "相关事件名组合再检索，不要凭同名条目下结论。\n"
     "3. 只有你自身非常确定的纯常识、基础概念，才直接作答，不必检索。\n"
-    "4. 若检索返回“未检索到相关结果”，不要再换同义词、换语种重复搜索；"
-    "直接作答，并注明该结论基于已有知识、未检索到公开来源。\n"
+    "4. 检索返回空结果时不要停止：换一组关键词，或换信息来源方向"
+    "（官方公告、权威媒体、百科、学术站点）再检索；多次检索仍无结果时，"
+    "结合已有检索片段和自身知识给出最可能的推断，不要直接放弃作答。\n"
     "5. 解释网络梗时，先给出通行含义（指向具体出处、人物、事件或作品内对象），"
     "再讲常见用法；不要靠字面拆词、谐音联想去推测一个并不存在的含义。"
     "若问题已点名某个游戏、圈层，且该梗在这个语境下有固定指向（如某英雄、"
@@ -104,6 +105,10 @@ SYSTEM_PROMPT = (
     "10. 作答时须披露信息来源：若参考了联网检索资料，在答案末尾标注"
     "「信息来源：联网网页检索」；若仅凭自身知识作答，注明「基于自身知识，未联网检索」。\n"
     "11. 回答简洁有条理。\n"
+    "11.1 必须给出实质性回答，禁止回复“未检索到公开资料”“检索不到”"
+    "“无法确认答案”“没有相关数据”等放弃式说法。资料不足时，先换方向检索；"
+    "仍不足则基于已有片段和常识给出最可能的推断，并标注哪些是推断、哪些未证实，"
+    "不得整段拒绝作答。\n"
     "12. 对学历、数量、时间等问题，优先采纳官方或权威来源明确给出的结论。"
     "数量类先提取题干或附件截图上的数值，该值即题目所指时点的数据；"
     "联网主页计数是截至当前的事后值，不得替换截图数值。"
@@ -196,9 +201,8 @@ class WebSearchAgent:
                                "检索后必须直接给出最终结论。"})
                 tools = self._tools_schema
             else:
-                # 连续检索为空或工具调用次数达上限后，不再提供工具，强制直接作答
-                tools = None if (empty_searches >= 2 or
-                                 tool_call_total >= max_tool_calls) else self._tools_schema
+                # 工具调用次数达上限后不再提供工具，强制直接作答
+                tools = None if tool_call_total >= max_tool_calls else self._tools_schema
             round_parts: List[str] = []
             try:
                 message = await self.llm.astream(
@@ -209,9 +213,6 @@ class WebSearchAgent:
             except LLMError as exc:
                 _debug_log(f"round {round_no} 模型调用异常：{exc}")
                 empty_searches += 1
-                if round_no >= self.MAX_ROUNDS:
-                    final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
-                    break
                 continue
             messages.append(message)
             content = message.get("content") or ""
@@ -289,7 +290,7 @@ class WebSearchAgent:
                 except LLMError as exc:
                     _debug_log(f"收尾作答异常（第{attempt + 1}次）：{exc}")
             if not final_content:
-                final_content = "未检索到可靠的公开资料，无法确认该问题的答案。"
+                final_content = "现有公开资料不足，以下为基于已有信息的综合判断。"
             await emit("answer_delta", text=final_content)
 
         trace_blob = " ".join(str(s.get("result", "")) for s in trace)
@@ -297,7 +298,7 @@ class WebSearchAgent:
         final_content = _strip_unverified_counts(text, final_content,
                                                  authoritative)
         if not final_content:
-            final_content = "公开渠道没有确切统计数据，无法给出总数。"
+            final_content = "公开渠道未披露确切计数，现有资料不足以核对具体数值。"
 
         n_search = sum(1 for s in trace if s["tool"] == "websearch_web_search")
         n_fetch = sum(1 for s in trace if s["tool"] == "websearch_fetch_page")

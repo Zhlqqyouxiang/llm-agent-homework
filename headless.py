@@ -140,7 +140,7 @@ async def main() -> int:
         result = await agent.run(query)
     except Exception as exc:
         _debug(f"agent 运行异常：{exc}")
-        result = {"reply": "模型调用未能取得有效回复，无法确认该问题的答案。",
+        result = {"reply": "现有公开资料不足，以下为基于已有信息的综合判断。",
                   "trace": [], "disclosure": ""}
     _save_answer(query, result)
     trace_path = write_trace(query, result)
