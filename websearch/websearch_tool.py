@@ -97,7 +97,13 @@ class WebSearchTool(ToolBase):
         if not url:
             return "工具调用缺少页面 URL，请补充链接后再试。"
         page = await engines.fetch_page(url)
-        return (
-            f"URL：{page['url']}\n状态码：{page['status']}\n"
-            f"正文字符数：{page['length']}\n正文：\n{page['content']}"
-        )
+        parts = [
+            f"URL：{page['url']}",
+            f"状态码：{page['status']}",
+            f"正文字符数：{page['length']}",
+            f"正文：\n{page['content']}",
+        ]
+        imgs = page.get("images") or []
+        if imgs:
+            parts.append("页面图片：" + " ; ".join(imgs))
+        return "\n".join(parts)

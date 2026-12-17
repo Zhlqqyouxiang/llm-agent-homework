@@ -48,6 +48,12 @@ _COMMON_HEADERS = {
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
 
+_PAGE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
+_PAGE_SRC_RE = re.compile(r'src=["\']([^"\']+)["\']')
+_IMG_NOISE = re.compile(
+    r"avatar|logo|icon|emoji|crop\.0\.0\.536|default|placeholder|loading|"
+    r"spacer|blank", re.I)
+
 _NOISE_TITLE = re.compile(
     r"汉语汉字|汉典|字典|汉语国学|部首|拼音|汉字的意思|汉语词语|拼音组词"
     r"|汉语词典|国学|字的拼音|维基词典|漢典|笔画|笔顺|字怎么写"
@@ -62,6 +68,18 @@ def _is_noise(item: dict[str, str]) -> bool:
 
 def _clean(text: str) -> str:
     return _WS_RE.sub(" ", html.unescape(_TAG_RE.sub(" ", text))).strip()
+
+
+def _extract_images(body: str) -> list[str]:
+    """提取正文里的内容图片，剔除头像、logo、图标与占位图。"""
+    urls = _PAGE_IMG_RE.findall(body) + _PAGE_SRC_RE.findall(body)
+    out: list[str] = []
+    for u in dict.fromkeys(urls):
+        u = u.strip()
+        if not u.startswith("http") or _IMG_NOISE.search(u):
+            continue
+        out.append(u)
+    return out[:6]
 
 
 _QUERY_TAIL_STOPS = [
@@ -349,7 +367,8 @@ async def fetch_page(url: str) -> dict[str, Any]:
                 body = ((data.get("data") or {}).get("markdown") or "").strip()
                 if body:
                     return {"url": url, "status": 200, "length": len(body),
-                            "content": body[:FETCH_MAX_CHARS]}
+                            "content": body[:FETCH_MAX_CHARS],
+                            "images": _extract_images(body)}
         except (httpx.HTTPError, ValueError):
             pass
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
@@ -366,7 +385,8 @@ async def fetch_page(url: str) -> dict[str, Any]:
                 body = (data.get("content") or "").strip()
                 if body:
                     return {"url": url, "status": 200, "length": len(body),
-                            "content": body[:FETCH_MAX_CHARS]}
+                            "content": body[:FETCH_MAX_CHARS],
+                            "images": _extract_images(body)}
         except (httpx.HTTPError, ValueError):
             pass
     try:
@@ -383,16 +403,23 @@ async def fetch_page(url: str) -> dict[str, Any]:
                 "status": resp.status_code,
                 "length": len(body),
                 "content": body[:FETCH_MAX_CHARS],
+                "images": _extract_images(text),
             }
     except (httpx.HTTPError, ValueError) as exc:
         return {"url": url, "status": 0, "length": 0, "content": f"抓取失败：{exc}"}
 
 
-async def download_image(url: str, max_bytes: int = 2_000_000) -> Optional[str]:
-    """下载附件图片，返回 base64 data URL；失败、过大或非图片返回 None。"""
+async def download_image(url: str, max_bytes: int = 2_000_000,
+                         referer: Optional[str] = None) -> Optional[str]:
+    """下载图片，返回 base64 data URL；失败、过大或非图片返回 None。"""
+    headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*"}
+    if referer:
+        headers["Referer"] = referer
+    elif "sinaimg.cn" in url:
+        headers["Referer"] = "https://www.sina.cn/"
     try:
         async with httpx.AsyncClient(
-            timeout=10.0, headers=_COMMON_HEADERS, follow_redirects=True
+            timeout=10.0, headers=headers, follow_redirects=True
         ) as client:
             resp = await client.get(url)
             resp.raise_for_status()

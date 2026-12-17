@@ -23,6 +23,8 @@ _COUNT_Q = re.compile(r"多少个问题|回答多少|共计回答|回答总数|�
 _ZHIHU_COUNT_RE = re.compile(r"知乎用户 .*?回答 (\d+) 个")
 _COUNT_NUM = re.compile(r"\d[\d,]*")
 _ARGS_OBJ_RE = re.compile(r"\{[^{}]*\}")
+_WEB_IMG_RE = re.compile(
+    r"https?://[^\s;）)\"']+?\.(?:jpg|jpeg|png|webp|gif)[^\s;）)\"']*", re.I)
 
 
 def _unwrap(obj: Dict[str, Any]) -> Dict[str, Any]:
@@ -98,6 +100,8 @@ SYSTEM_PROMPT = (
     "7. 检索摘要只给标题和概述时，不要仅凭摘要作答；应选取最相关的 1–2 个链接"
     "调用 fetch_page 读取正文，金额、编号、日期、计数等关键数值以详情页正文为准；"
     "读完正文后再综合作答，不再反复抓取无关页面。\n"
+    "7.1 若关键信息（昵称、名单、数值、图表、日期）出现在页面配图中，"
+    "应识别该配图并据图提取答案；不得仅凭网页文字缺失就称“信息在图里”而放弃作答。\n"
     "8. 回答前先核对给定的检索参考资料；资料与问题相关时，据此组织答案，"
     "不要忽略已有资料。\n"
     "9. 若检索结果与问题无关，不要用记忆中相近的其他人物、选手或梗强行"
@@ -170,6 +174,7 @@ class WebSearchAgent:
             data = await engines.download_image(u)
             if data:
                 image_data.append(data)
+        web_images: List[str] = []
         _debug_log(f"attachments: images={len(image_data)} urls={len(img_urls)}")
 
         if image_data:
@@ -204,9 +209,17 @@ class WebSearchAgent:
                 # 工具调用次数达上限后不再提供工具，强制直接作答
                 tools = None if tool_call_total >= max_tool_calls else self._tools_schema
             round_parts: List[str] = []
+            req_messages = list(messages)
+            if web_images:
+                req_messages.append({"role": "user", "content": [
+                    {"type": "text", "text": "以下为已抓取页面中的配图，"
+                     "请识别图片中的昵称、数值或图表信息。"},
+                    *[{"type": "image_url", "image_url": {"url": d}}
+                      for d in web_images],
+                ]})
             try:
                 message = await self.llm.astream(
-                    messages,
+                    req_messages,
                     tools=tools,
                     on_delta=lambda text: round_parts.append(text),
                 )
@@ -255,6 +268,15 @@ class WebSearchAgent:
                               "arguments": arguments, "result": result})
                 _debug_log(f"tool[round {round_no}] {name} args="
                            f"{str(arguments)[:120]} result={str(result)[:200]!r}")
+                for img in _WEB_IMG_RE.findall(result):
+                    if len(web_images) >= 6:
+                        break
+                    ref_url = arguments.get("url")
+                    data = await engines.download_image(img, referer=ref_url)
+                    if data and data not in web_images:
+                        web_images.append(data)
+                if web_images:
+                    _debug_log(f"page images loaded: {len(web_images)}")
                 await emit("tool_result", round=round_no, name=name,
                            result=result)
 
@@ -280,6 +302,13 @@ class WebSearchAgent:
                 closing.append({"role": "system",
                     "content": f"已有检索资料：\n{ref}\n"
                                "请基于以上资料直接给出最终结论，不要再调用工具。"})
+            if web_images:
+                closing.append({"role": "user", "content": [
+                    {"type": "text", "text": "以上配图中的昵称、数值或图表，"
+                     "请据图识别后作答。"},
+                    *[{"type": "image_url", "image_url": {"url": d}}
+                      for d in web_images],
+                ]})
             for attempt in range(2):
                 try:
                     msg = await self.llm.astream(
