@@ -307,6 +307,15 @@ async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
                     pass
             except Exception:
                 pass
+        for _ in range(5):
+            try:
+                await page.evaluate(
+                    "() => { window.scrollBy(0, document.body.scrollHeight); "
+                    "const sc=document.querySelector('.wb-scroller, .main-scroller, "
+                    "[class*=scroller]'); if(sc) sc.scrollTop=sc.scrollHeight; }")
+                await page.wait_for_load_state("networkidle", timeout=1200)
+            except Exception:
+                pass
         await page.evaluate(
             "() => document.querySelectorAll("
             "'script,style,noscript,svg,iframe,template').forEach(e=>e.remove())")
