@@ -293,6 +293,20 @@ async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
             await page.wait_for_load_state("networkidle", timeout=3000)
         except Exception:
             pass
+        try:
+            body_text = await page.evaluate(
+                "() => document.body ? document.body.innerText : ''")
+        except Exception:
+            body_text = ""
+        if "validate-loader" in (await page.content()) or len((body_text or "").strip()) < 50:
+            try:
+                await page.reload(wait_until="domcontentloaded", timeout=8000)
+                try:
+                    await page.wait_for_load_state("networkidle", timeout=3000)
+                except Exception:
+                    pass
+            except Exception:
+                pass
         await page.evaluate(
             "() => document.querySelectorAll("
             "'script,style,noscript,svg,iframe,template').forEach(e=>e.remove())")
@@ -312,11 +326,11 @@ async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
         await ctx.close()
 
 
-_M_WEIBO_RE = re.compile(r"m\.weibo\.cn/status/(\d+)")
+_WEIBO_ID_RE = re.compile(r"(?:m\.weibo\.cn|weibo\.com/\d+)/(?:status|detail)/(\d+)")
 
 
 def _norm_url(url: str) -> str:
-    m = _M_WEIBO_RE.search(url)
+    m = _WEIBO_ID_RE.search(url)
     if m:
         return f"https://weibo.com/detail/{m.group(1)}"
     return url
