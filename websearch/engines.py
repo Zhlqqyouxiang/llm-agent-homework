@@ -207,20 +207,75 @@ async def search_web(query: str, num_results: int = 5) -> list[dict[str, str]]:
     return collected[:num_results]
 
 
+_ZHIHU_ANSWER_INCLUDE = "voteup_count,excerpt,question.title,question.topics"
+
+
+def _zhihu_votes(a: dict[str, Any]) -> int:
+    try:
+        return a.get("reaction", {}).get("statistics", {}).get("like_count") or 0
+    except AttributeError:
+        return a.get("voteup_count") or 0
+
+
+async def _zhihu_question_topics(qid: str, headers: dict[str, str]) -> list[str]:
+    try:
+        async with httpx.AsyncClient(timeout=10.0, headers=headers,
+                                     trust_env=False) as client:
+            r = await client.get(
+                f"https://www.zhihu.com/api/v4/questions/{qid}?include=topics")
+            r.raise_for_status()
+            qj = r.json()
+        return [t.get("name") for t in (qj.get("topics") or []) if t.get("name")]
+    except (httpx.HTTPError, ValueError):
+        return []
+
+
+async def _zhihu_top_answer(token: str, headers: dict[str, str]) -> Optional[dict[str, Any]]:
+    api = (f"https://www.zhihu.com/api/v4/members/{token}/answers"
+           f"?include={_ZHIHU_ANSWER_INCLUDE}&offset=0&limit=20&sort_by=voteups")
+    try:
+        async with httpx.AsyncClient(timeout=10.0, headers=headers,
+                                     trust_env=False) as client:
+            r = await client.get(api)
+            r.raise_for_status()
+            j = r.json()
+        items = j.get("data") or []
+        if not items:
+            return None
+        items.sort(key=_zhihu_votes, reverse=True)
+        a = items[0]
+        q = a.get("question") or {}
+        topics = [t.get("name") for t in (q.get("topics") or []) if t.get("name")]
+        if not topics and q.get("id"):
+            topics = await _zhihu_question_topics(str(q["id"]), headers)
+        excerpt = re.sub(r"<[^>]+>", "", a.get("excerpt") or "")[:300]
+        return {"votes": _zhihu_votes(a), "title": q.get("title") or "",
+                "topics": topics, "excerpt": excerpt}
+    except (httpx.HTTPError, ValueError):
+        return None
+
+
 async def _fetch_zhihu_member(url: str) -> Optional[dict[str, Any]]:
     m = _ZHIHU_PEOPLE_RE.search(url)
     if not m:
         return None
     token = m.group(1)
-    api = (f"https://www.zhihu.com/api/v4/members/{token}"
-           "?include=answer_count,articles_count,follower_count,headline")
-    headers = {"User-Agent": MOBILE_UA,
-               "Accept": "application/json",
-               "Accept-Language": "zh-CN,zh;q=0.9",
-               "Referer": f"https://www.zhihu.com/people/{token}"}
+    headers = {
+        "User-Agent": USER_AGENT,
+        "Accept": "application/json",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Referer": f"https://www.zhihu.com/people/{token}",
+        "x-requested-with": "fetch",
+    }
+    ck = _zhihu_cookie_header(url)
+    if ck:
+        headers["Cookie"] = ck
     try:
-        async with httpx.AsyncClient(timeout=10.0, headers=headers) as client:
-            r = await client.get(api)
+        async with httpx.AsyncClient(timeout=10.0, headers=headers,
+                                     trust_env=False) as client:
+            r = await client.get(
+                f"https://www.zhihu.com/api/v4/members/{token}"
+                "?include=answer_count,articles_count,follower_count,headline")
             r.raise_for_status()
             d = r.json()
         if not d.get("answer_count") and not d.get("name"):
@@ -236,6 +291,13 @@ async def _fetch_zhihu_member(url: str) -> Optional[dict[str, Any]]:
         headline = (d.get("headline") or "").strip()
         if headline:
             parts.append(f"简介：{headline}")
+        top = await _zhihu_top_answer(token, headers)
+        if top:
+            parts.append(
+                "最高赞回答：《{}》，话题：{}，赞同 {}".format(
+                    top["title"], "/".join(top["topics"]) or "无", top["votes"]))
+            if top["excerpt"]:
+                parts.append(f"摘要：{top['excerpt']}")
         return {"url": url, "status": 200,
                 "length": len(" ".join(parts)),
                 "content": "，".join(parts)}
@@ -258,8 +320,8 @@ async def _get_browser():
     return _PW_BROWSER
 
 
-def _load_cookie_pairs() -> dict[str, str]:
-    raw = os.getenv("WEIBO_COOKIE", "").strip()
+def _load_cookie_pairs(env_name: str) -> dict[str, str]:
+    raw = os.getenv(env_name, "").strip()
     pairs: dict[str, str] = {}
     if not raw:
         return pairs
@@ -275,26 +337,43 @@ def _is_weibo(url: str) -> bool:
     return "weibo.com" in url or "weibo.cn" in url
 
 
+def _is_zhihu(url: str) -> bool:
+    return "zhihu.com" in url
+
+
 def _cookie_header(url: str) -> Optional[str]:
     if not _is_weibo(url):
         return None
-    pairs = _load_cookie_pairs()
+    pairs = _load_cookie_pairs("WEIBO_COOKIE")
+    if not pairs:
+        return None
+    return "; ".join(f"{k}={v}" for k, v in pairs.items())
+
+
+def _zhihu_cookie_header(url: str) -> Optional[str]:
+    if not _is_zhihu(url):
+        return None
+    pairs = _load_cookie_pairs("ZHIHU_COOKIE")
     if not pairs:
         return None
     return "; ".join(f"{k}={v}" for k, v in pairs.items())
 
 
 async def _inject_cookies(ctx, url: str) -> None:
-    if not _is_weibo(url):
-        return
-    pairs = _load_cookie_pairs()
-    if not pairs:
-        return
     cookies = []
-    for k, v in pairs.items():
-        for domain in (".weibo.com", ".weibo.cn"):
-            cookies.append({"name": k, "value": v, "domain": domain,
+    if _is_weibo(url):
+        pairs = _load_cookie_pairs("WEIBO_COOKIE")
+        for k, v in pairs.items():
+            for domain in (".weibo.com", ".weibo.cn"):
+                cookies.append({"name": k, "value": v, "domain": domain,
+                                "path": "/", "httpOnly": False, "secure": True})
+    if _is_zhihu(url):
+        pairs = _load_cookie_pairs("ZHIHU_COOKIE")
+        for k, v in pairs.items():
+            cookies.append({"name": k, "value": v, "domain": ".zhihu.com",
                             "path": "/", "httpOnly": False, "secure": True})
+    if not cookies:
+        return
     try:
         await ctx.add_cookies(cookies)
     except Exception:
@@ -430,7 +509,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
     last_exc: Optional[Exception] = None
     for hdrs in (_COMMON_HEADERS, _MOBILE_HEADERS):
         h = dict(hdrs)
-        ck = _cookie_header(url)
+        ck = _cookie_header(url) or _zhihu_cookie_header(url)
         if ck:
             h["Cookie"] = ck
         try:
