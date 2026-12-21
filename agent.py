@@ -36,12 +36,16 @@ def _clean_markup(text: str) -> str:
 
 
 def _unwrap(obj: Dict[str, Any]) -> Dict[str, Any]:
+    if not isinstance(obj, dict):
+        return obj
     inner = obj.get("arguments")
     if isinstance(inner, dict):
         merged: Dict[str, Any] = dict(inner)
         for k, v in obj.items():
             if k != "arguments":
                 merged.setdefault(k, v)
+        if isinstance(merged.get("arguments"), (dict, str)):
+            merged = _unwrap(merged)
         return merged
     if isinstance(inner, str) and inner.strip():
         try:
@@ -51,6 +55,8 @@ def _unwrap(obj: Dict[str, Any]) -> Dict[str, Any]:
                 for k, v in obj.items():
                     if k != "arguments":
                         merged.setdefault(k, v)
+                if isinstance(merged.get("arguments"), (dict, str)):
+                    merged = _unwrap(merged)
                 return merged
         except json.JSONDecodeError:
             pass
@@ -116,13 +122,17 @@ SYSTEM_PROMPT = (
     "4. 配图中的昵称、名单、数值、图表、日期须据图提取；主页截图里的话题标签、"
     "回答分类、标题关键词用于判断所属领域，无明确标签时按回答标题/话题归纳；"
     "昵称数字逐字抄录，不臆造形近字；榜单按左侧名次编号取第一名。\n"
-    "5. 检索无关不得用记忆中相近人物、选手或梗顶替；无可靠依据就标注不确定。\n"
+    "5. 检索无关不得用记忆中相近人物、选手或梗顶替；昵称、数值、日期、名单必须来自"
+    "检索到的正文或配图，无依据时不得编造具体实体；资料不足只给领域或倾向结论并"
+    "标注存疑。\n"
     "6. 直接给结果：只写结论与必要的数值、名称、日期，不列推断依据、不写配图识别"
     "经过、不附信息来源套话。\n"
     "7. 禁止“未检索到/无法确认/没有数据”式放弃作答；资料不足时结合已有片段给最"
     "可能结论，并标注存疑部分。\n"
     "8. 数量、日期、学历以官方或原始公告为准；截图时点数值不被事后主页计数替换；"
     "媒体转载日期不替代官方日期。\n"
+    "9. 公告/通知/论文条数统计类问题，优先 list_count 传入栏目列表页第一页 URL 与"
+    "日期区间自动翻页计数，不要逐页 fetch 后凭印象估算条数。\n"
 )
 
 
@@ -344,10 +354,15 @@ class WebSearchAgent:
                         break
                 if draft:
                     final_content = draft
-                elif ref.strip():
-                    final_content = ref[:800]
                 else:
-                    final_content = "资料不足，无法核实。"
+                    tool_frags = [str(s.get("result", "")) for s in trace
+                                  if str(s.get("result", "")).strip()]
+                    if tool_frags:
+                        final_content = tool_frags[-1][:800]
+                    elif ref.strip():
+                        final_content = ref[:800]
+                    else:
+                        final_content = "资料不足，无法核实。"
             await emit("answer_delta", text=final_content)
 
         trace_blob = " ".join(str(s.get("result", "")) for s in trace)

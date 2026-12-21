@@ -10,7 +10,7 @@ import re
 from typing import Any, Optional
 
 import httpx
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urljoin
 
 DS_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DS_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
@@ -79,6 +79,11 @@ _WS_RE = re.compile(r"\s+")
 
 _PAGE_IMG_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 _PAGE_SRC_RE = re.compile(r'src=["\']([^"\']+)["\']')
+_PAGE_ATTR_RE = re.compile(
+    r'(?:data-src|data-original|data-lazy-src|data-lazy|data-href|'
+    r'data-srcset)=["\']([^"\']+)["\']')
+_STATIC_EXT = re.compile(
+    r"\.(js|css|woff2?|ttf|svg|eot|mp4|mp3|webm)(\?|$)", re.I)
 _IMG_NOISE = re.compile(
     r"avatar|logo|icon|emoji|crop\.|/prd/|face\.t\.sinajs\.cn|expression|"
     r"h5\.sinaimg\.cn/upload|mintra|tvax|vip|svip|/moter/flags/|simg\.s\.weibo\.com|default|placeholder|"
@@ -124,14 +129,18 @@ def _is_login_wall(url: str, text: str) -> bool:
     return bool(_WALL_TEXT_RE.search(text[:800]))
 
 
-def _extract_images(body: str) -> list[str]:
-    urls = _PAGE_IMG_RE.findall(body) + _PAGE_SRC_RE.findall(body)
+def _extract_images(body: str, base: str = "") -> list[str]:
+    urls = (_PAGE_IMG_RE.findall(body) + _PAGE_SRC_RE.findall(body)
+            + _PAGE_ATTR_RE.findall(body))
     out: list[str] = []
     for u in dict.fromkeys(urls):
-        u = u.strip()
+        u = u.strip().split(" ")[0].strip()
         if u.startswith("//"):
             u = "https:" + u
-        if not u.startswith("http") or _IMG_NOISE.search(u):
+        elif base and not re.match(r"^https?://", u):
+            u = urljoin(base, u)
+        if (not u.startswith("http") or _IMG_NOISE.search(u)
+                or _STATIC_EXT.search(urlparse(u).path)):
             continue
         out.append(u)
     return out[:6]
@@ -262,8 +271,12 @@ def _load_cookie_pairs() -> dict[str, str]:
     return pairs
 
 
+def _is_weibo(url: str) -> bool:
+    return "weibo.com" in url or "weibo.cn" in url
+
+
 def _cookie_header(url: str) -> Optional[str]:
-    if "weibo.com" not in url:
+    if not _is_weibo(url):
         return None
     pairs = _load_cookie_pairs()
     if not pairs:
@@ -272,14 +285,16 @@ def _cookie_header(url: str) -> Optional[str]:
 
 
 async def _inject_cookies(ctx, url: str) -> None:
-    if "weibo.com" not in url:
+    if not _is_weibo(url):
         return
     pairs = _load_cookie_pairs()
     if not pairs:
         return
-    cookies = [{"name": k, "value": v, "domain": ".weibo.com",
-                "path": "/", "httpOnly": False, "secure": True}
-               for k, v in pairs.items()]
+    cookies = []
+    for k, v in pairs.items():
+        for domain in (".weibo.com", ".weibo.cn"):
+            cookies.append({"name": k, "value": v, "domain": domain,
+                            "path": "/", "httpOnly": False, "secure": True})
     try:
         await ctx.add_cookies(cookies)
     except Exception:
@@ -356,7 +371,8 @@ async def _headless_fetch(url: str) -> Optional[dict[str, Any]]:
         body = _clean(html)
         return {"url": final_url, "status": status, "length": len(body),
                 "content": body[:FETCH_MAX_CHARS],
-                "images": _extract_images(html)}
+                "images": _extract_images(html, final_url),
+                "raw_html": html}
     except Exception:
         return None
     finally:
@@ -387,7 +403,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
     if zh is not None:
         return zh
     key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    if key and "weibo.com" not in url:
+    if key and not _is_weibo(url):
         try:
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=5, read=10, write=5, pool=5)
@@ -405,7 +421,7 @@ async def fetch_page(url: str) -> dict[str, Any]:
                 if body:
                     return {"url": url, "status": 200, "length": len(body),
                             "content": body[:FETCH_MAX_CHARS],
-                            "images": _extract_images(body)}
+                            "images": _extract_images(body, url)}
         except (httpx.HTTPError, ValueError, asyncio.TimeoutError):
             pass
     text = ""
@@ -446,8 +462,8 @@ async def fetch_page(url: str) -> dict[str, Any]:
         body = _clean(text)
         bare = {"url": final_url, "status": status, "length": len(body),
                 "content": body[:FETCH_MAX_CHARS],
-                "images": _extract_images(text)}
-    force_hl = "weibo.com" in url
+                "images": _extract_images(text, final_url)}
+    force_hl = _is_weibo(url)
     if bare["length"] < 300 or "登录墙" in bare["content"] or force_hl:
         hl = await _headless_fetch(url)
         if hl:
@@ -537,7 +553,8 @@ def _parse_list_items(html: str) -> list[tuple[str, str, str]]:
     rows: list[tuple[str, str, str]] = []
     main = soup.select(
         "li.news_ul_li, li.list_item, ul.news-list li, div.news-list li, "
-        "ul.news_ul li, .news_list li, .list-item, .article-list li"
+        "ul.news_ul li, .news_list li, .list-item, .article-list li, "
+        "#news_list li, ul.list li, .entry-list li, article.entry"
     )
     fallback = False
     if not main:
@@ -585,6 +602,10 @@ async def count_list(url: str, start_date: str, end_date: str,
                     break
                 pages_read += 1
                 page_rows = _parse_list_items(resp.text)
+                if not page_rows:
+                    hl = await _headless_fetch(page_url)
+                    if hl and hl.get("raw_html"):
+                        page_rows = _parse_list_items(hl["raw_html"])
                 new_rows = [r for r in page_rows if r[2] not in seen]
                 if not new_rows:
                     break

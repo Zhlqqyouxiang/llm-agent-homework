@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional
 
 from tools.base import Tool, ToolBase
@@ -107,7 +108,22 @@ class WebSearchTool(ToolBase):
 
     async def call_tool(self, server_name: str, *, tool_name: str,
                         tool_args: dict) -> str:
-        return await getattr(self, tool_name)(**(tool_args or {}))
+        args = dict(tool_args or {})
+        inner = args.get("arguments")
+        if isinstance(inner, dict):
+            merged = dict(inner)
+            for k, v in args.items():
+                if k != "arguments":
+                    merged.setdefault(k, v)
+            args = merged
+        elif isinstance(inner, str) and inner.strip():
+            try:
+                parsed = json.loads(inner)
+                if isinstance(parsed, dict):
+                    args = parsed
+            except Exception:
+                pass
+        return await getattr(self, tool_name)(**args)
 
     async def web_search(self, query: Optional[str] = None,
                          keyword: Optional[str] = None,
