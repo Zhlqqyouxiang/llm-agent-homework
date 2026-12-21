@@ -5,12 +5,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import html
+import json
 import os
 import re
 from typing import Any, Optional
 
 import httpx
-from urllib.parse import urlparse, urljoin
+from urllib.parse import urlparse, urljoin, quote, unquote
 
 DS_SEARCH_URL = "https://api.deepseek.com/v1/tools/search"
 DS_FETCH_URL = "https://api.deepseek.com/v1/tools/fetch"
@@ -710,3 +711,214 @@ async def count_list(url: str, start_date: str, end_date: str,
         lines.append("最近几条日期样例：" + "; ".join(
             f"{r[0]} {r[1][:20]}" for r in rows[:5]))
     return "\n".join(lines)[:6000]
+
+
+# ---------- 抖音主页资料（不造 a_bogus：头条反查 + 分享页 SSR + 主页渲染） ----------
+
+def _douyin_norm(name: str) -> str:
+    return re.sub(r"[^\u4e00-\u9fffA-Za-z0-9]", "", name or "").lower()
+
+
+def _name_matches(query: str, name: str) -> bool:
+    qn, nn = _douyin_norm(query), _douyin_norm(name)
+    return bool(qn and nn and (qn == nn or qn in nn or nn in qn))
+
+
+def _toutiao_mention_url(query: str) -> str:
+    cleaned = re.sub(r"[^\u4e00-\u9fffA-Za-z0-9 ]", "", query or "").strip() or query
+    qn = _douyin_norm(query)
+    if not qn:
+        return ""
+    try:
+        r = httpx.get(
+            "https://so.toutiao.com/search?keyword=" + quote(cleaned),
+            headers={"User-Agent": USER_AGENT, "Referer": "https://so.toutiao.com/"},
+            timeout=15, follow_redirects=True, trust_env=False)
+        if r.status_code != 200:
+            return ""
+        text = unquote(r.text)
+        vids = list(dict.fromkeys(
+            re.findall(r"(?:share/video/|/video/)(\d{15,22})", text)))[:4]
+        for vid in vids:
+            try:
+                st = httpx.get(
+                    f"https://www.iesdouyin.com/share/video/{vid}/",
+                    headers={"User-Agent": MOBILE_UA,
+                             "Referer": "https://www.douyin.com/"},
+                    timeout=15, follow_redirects=True, trust_env=False).text
+                desc_m = re.search(r'"desc":"(.*?)","', st)
+                extra_m = re.search(r'"text_extra":(\[.*?\])', st)
+                if not desc_m or not extra_m:
+                    continue
+                desc = json.loads('"' + desc_m.group(1) + '"')
+                extra = json.loads(extra_m.group(1))
+                for entry in extra:
+                    if entry.get("type") != 0 or not entry.get("user_id"):
+                        continue
+                    mention = desc[entry.get("start", 0):entry.get("end", 0)]
+                    nn = _douyin_norm(mention)
+                    if nn and (qn in nn or nn in qn):
+                        return "https://www.douyin.com/user/" + str(entry["user_id"])
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return ""
+
+
+def _douyin_profile_url_cloud(query: str) -> str:
+    serper = os.getenv("SERPER_API_KEY", "").strip()
+    if serper:
+        try:
+            r = httpx.post(
+                "https://google.serper.dev/search",
+                headers={"Content-Type": "application/json", "X-API-KEY": serper},
+                json={"q": f'site:douyin.com/user "{query}"', "num": 8,
+                      "gl": "cn", "hl": "zh-cn"},
+                timeout=20, trust_env=False)
+            if r.status_code == 200:
+                links = re.findall(
+                    r"https?://(?:www\.)?douyin\.com/user/"
+                    r"(?:self\?from_nav=1|[A-Za-z0-9_\-]+)", r.text)
+                links = [u for u in links if "self" not in u]
+                if links:
+                    return links[0]
+        except Exception:
+            pass
+    token = os.getenv("APIFY_TOKEN", "").strip()
+    if token:
+        try:
+            r = httpx.post(
+                "https://api.apify.com/v2/acts/"
+                "socialdatax~socialdatax-douyin-data-api/run-sync-get-dataset-items",
+                params={"token": token, "timeout": "60", "memory": "512"},
+                json={"operation": "search_users", "keyword": query,
+                      "max_items": 5, "auto_paginate": False},
+                timeout=75, trust_env=False)
+            if r.status_code in (200, 201):
+                items = r.json()
+                nq = _douyin_norm(query)
+                best, best_score = None, -1
+                for it in items:
+                    if not isinstance(it, dict) or not it.get("profile_url"):
+                        continue
+                    nn = _douyin_norm(str(it.get("name") or ""))
+                    score = (100 if nn == nq else
+                             80 if nq and (nq in nn or nn in nq) else 0)
+                    if score > best_score:
+                        best, best_score = it, score
+                    if score == 100:
+                        break
+                if best:
+                    return str(best["profile_url"])
+        except Exception:
+            pass
+    return ""
+
+
+def _parse_douyin_profile(html: str, text: str, url: str) -> dict[str, str]:
+    name = ""
+    m = re.search(r"<h1[^>]*>(.*?)</h1>", html, re.S)
+    if m:
+        name = re.sub(r"<[^>]+>", "", m.group(1)).strip()[:60]
+    if not name:
+        mi = re.search(r"抖音号[：:]", text)
+        if mi:
+            before = [x.strip() for x in text[:mi.start()].split("\n") if x.strip()]
+            if before:
+                name = before[-1][:60]
+    douyin_id = ""
+    m = re.search(r"抖音号[：:]\s*([A-Za-z0-9_.\-]+)", text)
+    if m:
+        douyin_id = m.group(1)
+    ip_location = ""
+    m = re.search(r"IP属地[：:]\s*([^\n|]+)", text)
+    if m:
+        ip_location = m.group(1).strip()
+    age = ""
+    m = re.search(r"(?:年龄[：:]\s*)?(\d{1,2})\s*岁", text)
+    if m:
+        age = m.group(1) + "岁"
+    if not age:
+        m = re.search(r'"age"\s*:\s*(-?\d+)', html)
+        if m and int(m.group(1)) > 0:
+            age = m.group(1) + "岁"
+    location = ""
+    for pat in (r"所在地[：:]\s*([^\n|]+)", r"地区[：:]\s*([^\n|]+)",
+                r"城市[：:]\s*([^\n|]+)"):
+        m = re.search(pat, text)
+        if m:
+            location = m.group(1).strip()
+            break
+    if not location:
+        province = city = ""
+        m = re.search(r'"province"\s*:\s*"([^"]*)"', html)
+        if m:
+            province = m.group(1)
+        m = re.search(r'"city"\s*:\s*"([^"]*)"', html)
+        if m:
+            city = m.group(1)
+        if province or city:
+            location = province + (("·" + city) if city and city != province else "")
+    bio = ""
+    lines = [x.strip() for x in text.split("\n") if x.strip()]
+    nav = {"分享主页", "私信", "关注", "已关注", "作品", "推荐", "喜欢",
+           "合集", "短剧", "搜索 Ta 的作品", "日期筛选"}
+    for idx, line in enumerate(lines):
+        if line.startswith("IP属地"):
+            buf: list[str] = []
+            for nxt in lines[idx + 1: idx + 4]:
+                if nxt in nav or nxt.startswith(("作品", "搜索")):
+                    break
+                buf.append(nxt)
+            bio = " ".join(buf)[:200]
+            break
+    return {"name": name, "douyin_id": douyin_id, "ip_location": ip_location,
+            "age": age, "location": location, "bio": bio,
+            "page_url": url.split("?")[0]}
+
+
+async def fetch_douyin_profile(query: str) -> dict[str, Any]:
+    query = (query or "").strip()
+    url = ""
+    if "douyin.com/user/" in query or "iesdouyin.com/share" in query \
+            or query.startswith("http"):
+        m = re.search(r"https?://[^\s]+", query)
+        url = (m.group(0) if m else query).rstrip("/")
+    else:
+        url = _douyin_profile_url_cloud(query) or _toutiao_mention_url(query)
+        if not url:
+            return {"url": "", "status": 0, "length": 0,
+                    "content": "未找到该抖音用户主页链接；可先 web_search 定位主页 URL 再传入。",
+                    "images": []}
+    hl = await _headless_fetch(url)
+    raw_html = (hl or {}).get("raw_html") or ""
+    text = (hl or {}).get("content") or ""
+    if not text and not raw_html:
+        try:
+            async with httpx.AsyncClient(timeout=15.0, follow_redirects=True,
+                                         trust_env=False,
+                                         headers={"User-Agent": MOBILE_UA}) as client:
+                r = await client.get(url)
+                r.raise_for_status()
+                raw_html = r.text
+                text = _clean(raw_html)
+        except (httpx.HTTPError, ValueError):
+            pass
+    info = _parse_douyin_profile(raw_html, text, url)
+    parts = [f"URL：{info['page_url']}"]
+    if info["name"]:
+        parts.append(f"昵称：{info['name']}")
+    if info["douyin_id"]:
+        parts.append(f"抖音号：{info['douyin_id']}")
+    if info["age"]:
+        parts.append(f"年龄：{info['age']}")
+    if info["location"]:
+        parts.append(f"所在地：{info['location']}")
+    if info["ip_location"]:
+        parts.append(f"IP属地：{info['ip_location']}")
+    if info["bio"]:
+        parts.append(f"简介：{info['bio']}")
+    content = "\n".join(parts)
+    return {"url": info["page_url"], "status": 200, "length": len(content),
+            "content": content, "images": _extract_images(raw_html, url)}

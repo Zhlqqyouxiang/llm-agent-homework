@@ -103,6 +103,26 @@ class WebSearchTool(ToolBase):
                         "additionalProperties": False,
                     },
                 ),
+                Tool(
+                    tool_name="douyin_profile",
+                    server_name=self.SERVER_NAME,
+                    description=(
+                        "读取抖音博主个人主页公开标注的昵称、年龄、所在地、"
+                        "IP 属地与简介。传入博主昵称或主页 URL；昵称先经头条"
+                        "提及反查 sec_uid，再渲染主页解析资料。"
+                    ),
+                    parameters={
+                        "type": "object",
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "博主昵称或抖音主页 URL。",
+                            },
+                        },
+                        "required": ["query"],
+                        "additionalProperties": False,
+                    },
+                ),
             ]
         }
 
@@ -178,3 +198,15 @@ class WebSearchTool(ToolBase):
             return "工具调用缺少列表页 URL，请补充链接后再试。"
         return await engines.count_list(
             url, start_date or "", end_date or "", int(max_pages or 40))
+
+    async def douyin_profile(self, query: Optional[str] = None,
+                             **_kw: Any) -> str:
+        query = (query or "").strip()
+        if not query:
+            return "工具调用缺少博主昵称或主页 URL，请补充后再试。"
+        page = await engines.fetch_douyin_profile(query)
+        parts = [f"URL：{page['url']}", f"正文：\n{page.get('content') or ''}"]
+        imgs = page.get("images") or []
+        if imgs:
+            parts.append("页面图片：" + " ; ".join(imgs))
+        return "\n".join(parts)
