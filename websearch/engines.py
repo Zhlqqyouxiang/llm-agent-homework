@@ -19,7 +19,7 @@ USER_AGENT = ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
               "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 MOBILE_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
              "AppleWebKit/605.1.15 Mobile/15E148")
-FETCH_MAX_CHARS = 6000
+FETCH_MAX_CHARS = 9000
 
 _SEARCH_ENGINE_HOSTS = (
     "bing.com", "baidu.com", "sogou.com", "duckduckgo.com", "google.com",
@@ -89,7 +89,8 @@ _IMG_NOISE = re.compile(
     r"avatar|logo|icon|emoji|crop\.|/prd/|face\.t\.sinajs\.cn|expression|"
     r"h5\.sinaimg\.cn/upload|mintra|tvax|vip|svip|/moter/flags/|simg\.s\.weibo\.com|default|placeholder|"
     r"loading|spacer|blank|/images/|close|weizhi|nybanner|/xx\.|en\.png|"
-    r"menu|banner|phone|search", re.I)
+    r"menu|banner|phone|search|badge|cc-|by-nc|by-sa|license|copyright|legal|"
+    r"footer|credit|button|qr|qrcode|caai|avatar-frame|share-icon|follow-icon", re.I)
 
 _NOISE_TITLE = re.compile(
     r"汉语汉字|汉典|字典|汉语国学|部首|拼音|汉字的意思|汉语词语|拼音组词"
@@ -250,8 +251,11 @@ async def _zhihu_top_answer(token: str, headers: dict[str, str]) -> Optional[dic
         if not topics and q.get("id"):
             topics = await _zhihu_question_topics(str(q["id"]), headers)
         excerpt = re.sub(r"<[^>]+>", "", a.get("excerpt") or "")[:300]
+        recent = [t for t in
+                  ((it.get("question") or {}).get("title") or "")
+                  for it in items[1:6]]
         return {"votes": _zhihu_votes(a), "title": q.get("title") or "",
-                "topics": topics, "excerpt": excerpt}
+                "topics": topics, "excerpt": excerpt, "recent_titles": recent}
     except (httpx.HTTPError, ValueError):
         return None
 
@@ -297,6 +301,8 @@ async def _fetch_zhihu_member(url: str) -> Optional[dict[str, Any]]:
             parts.append(
                 "最高赞回答：《{}》，话题：{}，赞同 {}".format(
                     top["title"], "/".join(top["topics"]) or "无", top["votes"]))
+            if top["recent_titles"]:
+                parts.append("其他高赞回答：" + "；".join(top["recent_titles"][:5]))
             if top["excerpt"]:
                 parts.append(f"摘要：{top['excerpt']}")
         return {"url": url, "status": 200,
@@ -574,6 +580,16 @@ def _upscale_image(data: bytes) -> tuple[bytes, str]:
         return data, "image/jpeg"
 
 
+def _too_small(data: bytes) -> bool:
+    try:
+        import io
+        from PIL import Image
+        im = Image.open(io.BytesIO(data))
+        return im.width < 120 or im.height < 120
+    except Exception:
+        return False
+
+
 async def download_image(url: str, max_bytes: int = 2_000_000,
                          referer: Optional[str] = None) -> Optional[str]:
     headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*"}
@@ -602,6 +618,8 @@ async def download_image(url: str, max_bytes: int = 2_000_000,
                     continue
                 ctype = (resp.headers.get("content-type") or "").split(";")[0].strip()
                 if ctype and not ctype.startswith("image/"):
+                    continue
+                if _too_small(data):
                     continue
                 up_data, up_mime = _upscale_image(data)
                 if len(up_data) <= max_bytes:
@@ -836,13 +854,21 @@ def _parse_douyin_profile(html: str, text: str, url: str) -> dict[str, str]:
     if m:
         ip_location = m.group(1).strip()
     age = ""
-    m = re.search(r"(?:年龄[：:]\s*)?(\d{1,2})\s*岁", text)
+    age_src = ""
+    m = re.search(r"年龄[：:]\s*(\d{1,2})\s*岁", text)
     if m:
         age = m.group(1) + "岁"
+        age_src = "home"
+    if not age:
+        m = re.search(r"(\d{1,2})\s*岁", text)
+        if m:
+            age = m.group(1) + "岁"
+            age_src = "third"
     if not age:
         m = re.search(r'"age"\s*:\s*(-?\d+)', html)
         if m and int(m.group(1)) > 0:
             age = m.group(1) + "岁"
+            age_src = "third"
     location = ""
     for pat in (r"所在地[：:]\s*([^\n|]+)", r"地区[：:]\s*([^\n|]+)",
                 r"城市[：:]\s*([^\n|]+)"):
@@ -874,7 +900,7 @@ def _parse_douyin_profile(html: str, text: str, url: str) -> dict[str, str]:
             bio = " ".join(buf)[:200]
             break
     return {"name": name, "douyin_id": douyin_id, "ip_location": ip_location,
-            "age": age, "location": location, "bio": bio,
+            "age": age, "age_src": age_src, "location": location, "bio": bio,
             "page_url": url.split("?")[0]}
 
 
@@ -912,7 +938,10 @@ async def fetch_douyin_profile(query: str) -> dict[str, Any]:
     if info["douyin_id"]:
         parts.append(f"抖音号：{info['douyin_id']}")
     if info["age"]:
-        parts.append(f"年龄：{info['age']}")
+        if info.get("age_src") == "third":
+            parts.append(f"年龄：{info['age']}（第三方/推算，非主页公开标注，存疑）")
+        else:
+            parts.append(f"年龄：{info['age']}")
     if info["location"]:
         parts.append(f"所在地：{info['location']}")
     if info["ip_location"]:
