@@ -94,7 +94,7 @@ class DeepSeekClient:
                       on_delta: OnDelta = None) -> Dict[str, Any]:
         """带连接重试的流式请求，累积回复文本与工具调用。"""
         last_exc: Optional[Exception] = None
-        for attempt in range(3):
+        for attempt in range(2):
             try:
                 return await self._astream_once(messages, tools, on_delta)
             except LLMError:
@@ -102,8 +102,8 @@ class DeepSeekClient:
             except httpx.HTTPError as exc:
                 last_exc = exc
                 _debug_log(f"模型连接失败(第{attempt + 1}次): {exc}")
-                if attempt < 2:
-                    await asyncio.sleep(2)
+                if attempt < 1:
+                    await asyncio.sleep(1)
         raise LLMError(f"模型连接失败：{last_exc}") from last_exc
 
     async def _astream_once(self, messages: List[Dict[str, Any]],
@@ -131,7 +131,7 @@ class DeepSeekClient:
 
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=10.0, read=60.0,
+                timeout=httpx.Timeout(connect=10.0, read=50.0,
                                       write=10.0, pool=10.0)) as client:
                 async with client.stream(
                     "POST",
