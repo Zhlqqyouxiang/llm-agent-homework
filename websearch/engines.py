@@ -145,7 +145,7 @@ def _extract_images(body: str, base: str = "") -> list[str]:
                 or _STATIC_EXT.search(urlparse(u).path)):
             continue
         out.append(u)
-    return out[:6]
+    return out[:3]
 
 
 _QUERY_TAIL_STOPS = [
