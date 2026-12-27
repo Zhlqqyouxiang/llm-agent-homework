@@ -147,19 +147,21 @@ class DeepSeekClient:
                         _debug_log(f"HTTP {resp.status_code} {body[:300]}")
                         raise LLMError(f"模型返回 {resp.status_code}: {body[:300]}")
 
-                    raw = (await resp.aread()).decode("utf-8", errors="replace")
-                    sse_lines = [ln for ln in raw.splitlines() if ln.startswith("data:")]
                     chunks: List[Dict[str, Any]] = []
-                    if sse_lines:
-                        for line in sse_lines:
-                            data = line[5:].strip()
-                            if data == "[DONE]":
-                                break
-                            try:
-                                chunks.append(json.loads(data))
-                            except json.JSONDecodeError:
-                                continue
-                    else:
+                    saw_sse = False
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        saw_sse = True
+                        data = line[5:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            chunks.append(json.loads(data))
+                        except json.JSONDecodeError:
+                            continue
+                    if not saw_sse:
+                        raw = (await resp.aread()).decode("utf-8", errors="replace")
                         try:
                             chunks.append(json.loads(raw))
                         except json.JSONDecodeError:
