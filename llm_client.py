@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import json
 import os
@@ -91,7 +92,24 @@ class DeepSeekClient:
     async def astream(self, messages: List[Dict[str, Any]],
                       tools: Optional[List[Dict[str, Any]]] = None,
                       on_delta: OnDelta = None) -> Dict[str, Any]:
-        """流式请求，累积回复文本与工具调用，返回组装后的 assistant 消息。
+        """带连接重试的流式请求，累积回复文本与工具调用。"""
+        last_exc: Optional[Exception] = None
+        for attempt in range(3):
+            try:
+                return await self._astream_once(messages, tools, on_delta)
+            except LLMError:
+                raise
+            except httpx.HTTPError as exc:
+                last_exc = exc
+                _debug_log(f"模型连接失败(第{attempt + 1}次): {exc}")
+                if attempt < 2:
+                    await asyncio.sleep(2)
+        raise LLMError(f"模型连接失败：{last_exc}") from last_exc
+
+    async def _astream_once(self, messages: List[Dict[str, Any]],
+                            tools: Optional[List[Dict[str, Any]]] = None,
+                            on_delta: OnDelta = None) -> Dict[str, Any]:
+        """单次流式请求，累积回复文本与工具调用，返回组装后的 assistant 消息。
 
         ``on_delta`` 每收到一段回复文本就被调用一次（异步回调）。
         """
@@ -105,13 +123,16 @@ class DeepSeekClient:
             payload["tool_choice"] = "auto"
 
         content_parts: List[str] = []
+        reasoning_parts: List[str] = []
         calls: Dict[int, Dict[str, str]] = {}
 
         endpoint = f"{self.base_url}/chat/completions"
         _debug_log(f"POST {endpoint} model={self.model}")
 
         try:
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10.0, read=60.0,
+                                      write=10.0, pool=10.0)) as client:
                 async with client.stream(
                     "POST",
                     endpoint,
@@ -157,6 +178,11 @@ class DeepSeekClient:
                             continue
                         delta = choices[0].get("delta") or choices[0].get("message") or {}
 
+                        reasoning = (delta.get("reasoning_content")
+                                     or delta.get("reasoning"))
+                        if reasoning:
+                            reasoning_parts.append(str(reasoning))
+
                         if delta.get("content"):
                             content_parts.append(delta["content"])
                             if on_delta is not None:
@@ -180,9 +206,6 @@ class DeepSeekClient:
                                 slot["arguments"] = (slot["arguments"] or "") + fa
         except LLMError:
             raise
-        except httpx.HTTPError as exc:
-            _debug_log(f"模型连接失败: {exc}")
-            raise LLMError(f"模型连接失败：{exc}") from exc
 
         tool_calls = [
             {"id": v["id"], "type": "function",
@@ -203,14 +226,18 @@ class DeepSeekClient:
             if plain_calls:
                 tool_calls = plain_calls
                 content_parts = [_PLAIN_CALL_RE.sub("", joined).strip()]
-        if not content_parts and not tool_calls:
-            _debug_log("模型返回空内容：无文本、无工具调用")
+        reasoning_text = "".join(reasoning_parts).strip()
+        if not content_parts and not tool_calls and not reasoning_text:
+            _debug_log("模型返回空内容：无文本、无工具调用、无思考内容")
             raise LLMError("模型返回空内容（无文本、无工具调用）")
-        _debug_log(f"resp: content_chars={len(''.join(content_parts))} tool_calls={len(tool_calls)}")
+        _debug_log(f"resp: content_chars={len(''.join(content_parts))} "
+                   f"reasoning_chars={len(reasoning_text)} tool_calls={len(tool_calls)}")
         message: Dict[str, Any] = {
             "role": "assistant",
             "content": "".join(content_parts),
         }
         if tool_calls:
             message["tool_calls"] = tool_calls
+        if reasoning_text:
+            message["reasoning_content"] = reasoning_text
         return message
