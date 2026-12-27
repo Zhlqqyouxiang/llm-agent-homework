@@ -139,6 +139,21 @@ SYSTEM_PROMPT = (
 )
 
 
+TOOL_HISTORY_CHARS = 2000
+TOOL_HEAD_CHARS = 1500
+TOOL_TAIL_CHARS = 500
+
+
+def _truncate_history_result(text: str) -> str:
+    text = str(text or "")
+    if len(text) <= TOOL_HISTORY_CHARS:
+        return text
+    head = text[:TOOL_HEAD_CHARS]
+    tail = text[-TOOL_TAIL_CHARS:]
+    return (f"{head}\n…（中间省略 "
+            f"{len(text) - TOOL_HEAD_CHARS - TOOL_TAIL_CHARS} 字）…\n{tail}")
+
+
 class WebSearchAgent:
     """挂载 websearch 插件、能根据模型决策调用工具的对话 Agent。"""
 
@@ -316,7 +331,7 @@ class WebSearchAgent:
                     "role": "tool",
                     "tool_call_id": call["id"],
                     "name": name,
-                    "content": result,
+                    "content": _truncate_history_result(result),
                 })
         else:
             pass
