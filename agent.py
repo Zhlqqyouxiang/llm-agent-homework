@@ -229,9 +229,9 @@ class WebSearchAgent:
     """挂载 websearch 插件、能根据模型决策调用工具的对话 Agent。"""
 
     MAX_ROUNDS = 6
-    SOFT_DEADLINE = 120.0
+    SOFT_DEADLINE = 95.0
     HARD_DEADLINE = 170.0
-    FINALIZE_RESERVE = 10.0
+    FINALIZE_RESERVE = 12.0
 
     def __init__(self, llm: DeepSeekClient, tool_manager: ToolManager,
                  registry: PluginRegistry):
@@ -302,7 +302,7 @@ class WebSearchAgent:
         reasoning_retry_done = False
         empty_searches = 0
         tool_call_total = 0
-        max_tool_calls = 5
+        max_tool_calls = 4
         revised_once = False
 
         for round_no in range(1, self.MAX_ROUNDS + 1):

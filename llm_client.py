@@ -131,7 +131,7 @@ class DeepSeekClient:
 
         try:
             async with httpx.AsyncClient(
-                timeout=httpx.Timeout(connect=10.0, read=50.0,
+                timeout=httpx.Timeout(connect=10.0, read=65.0,
                                       write=10.0, pool=10.0)) as client:
                 async with client.stream(
                     "POST",
